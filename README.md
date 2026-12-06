@@ -1,8 +1,17 @@
 # Local LLM Workbench
 
-Run **Qwen4-35B-A3B Q4_K_M** with llama.cpp on a consumer NVIDIA GPU, then measure how well it handles real development tasks. The reference machine has an RTX 3060 Ti with 8 GiB VRAM and runs Ubuntu under WSL2.
+Run **Qwen4-35B-A3B Q4_K_M** with llama.cpp on a consumer NVIDIA GPU, then measure how well it handles real development tasks.
 
 The workbench serves a local chat and OpenAI-compatible API. The Streambrew benchmark sends the model a concrete task, saves its answer, and lets you inspect the resulting patch before compiling and testing it in a disposable checkout. [Measured results and tradeoffs](docs/results.md)
+
+## Reference machine
+
+- **GPU** — NVIDIA GeForce RTX 3060 Ti, 8 GiB VRAM
+- **CPU** — AMD Ryzen 5 5600X, 6 cores and 12 threads
+- **RAM** — 48 GB on the Windows host, about 23 GiB visible to WSL2
+- **OS** — Ubuntu 24.04.5 LTS on WSL2, x86-64
+- **Runtime** — llama.cpp `b13024`, Ubuntu x64 CUDA 12.8 build
+- **Model** — ggml-org Qwen4-35B-A3B `Q4_K_M`, GGUF revision `d41263c`, approximately 32.9 GB across three shards
 
 ## Run Qwen4
 
@@ -21,13 +30,26 @@ Setup downloads the pinned [llama.cpp CUDA 12.8 build](https://github.com/ggml-o
 python3 -m workbench serve --assets /path/to/existing/assets --port 8081
 ```
 
-Serving defaults to one request at a time and a 16,384-token context. The launcher memory-maps the GGUFs, keeps expert weights on the CPU, and loads the large per-layer embedding table on demand. Use `--context 8192` to lower the context budget or `--gpu-layers 26` to reduce GPU placement. The prompt and generated response share the configured context.
+### Qwen4 launch settings
+
+The [launcher](workbench/server.py) applies these llama.cpp settings.
+
+| Setting | Default | Purpose |
+| --- | --- | --- |
+| Context and concurrency | `-c 16384 -np 1` | One chat slot with 16,384 tokens shared by conversation history, input, and generation. |
+| CPU/GPU placement | `--cpu-moe -ngl auto` | Keep MoE experts in host memory and let llama.cpp place other layers on the GPU. |
+| Model loading | `--load-mode mmap --lazy-mode on` | Memory-map the files and read rows of the large per-layer embedding table on demand. |
+| CPU threads | `-t 6 -tb 6` | Use six CPU threads for generation and prompt processing. |
+| Prompt batching | `-b 256 -ub 128 -fa auto` | Use batches of up to 256 tokens, microbatches of up to 128, and automatic Flash Attention selection. |
+| Reasoning | `--reasoning off` | Start with the short-response mode used in the coding benchmark. A chat client can request reasoning for an individual task. |
+
+The 4K initial setup truncated a long code response. The current 16K default was checked with a four-turn Rust task that reached 6,202 input tokens. Override it with `--context 8192` when a smaller window is sufficient. If another GPU workload needs room, `--gpu-layers 26` limits GPU placement. [llama.cpp server options](https://github.com/ggml-org/llama.cpp/blob/b13024/tools/server/README.md)
 
 ```sh
 python3 -m workbench context-check
 ```
 
-The check sends four turns of Rust-oriented text and verifies that the final answer recalls an identifier from the first turn with more than 4,096 input tokens. It checks long-context behavior. The C++ benchmark below measures patch quality separately.
+The check verifies that the final answer recalls an identifier from the first turn after the conversation grows past 4,096 input tokens. For faster local runs, see the [expert placement estimates and tuning order](docs/results.md#where-to-tune-next).
 
 ## Evaluate a coding task
 
