@@ -2,18 +2,16 @@
 
 Color-coded coding agent orchestration combining cloud frontier models, Gemini tier specialists, and a local **Qwen4-35B-A3B Q4_K_M** Command Center (`llama.cpp`) on an 8 GiB consumer NVIDIA GPU.
 
-[Meet the Rangers](#meet-the-rangers) | [Quick start](#quick-start) | [OpenCode and Orca](#opencode-and-orca) | [Performance and VRAM tuning](#performance-and-vram-tuning) | [Reference machine](#reference-machine) | [Repository layout](#repository-layout)
+[Meet the Rangers](#meet-the-rangers) | [Quick start](#quick-start) | [OpenCode and Orca](#opencode-and-orca) | [Repository layout](#repository-layout)
 
 ## At a glance
 
 | Item | Details |
 | --- | --- |
 | **Core purpose** | Route coding work across specialized `color-role` agents in **OpenCode** and **Orca Desktop**, offloading routine lookup and small patches to local GPU inference |
-| **Local Command Center** | Pinned `llama.cpp` `b13024` (CUDA 12.8, `--jinja`) serving `Qwen4-35B-A3B` (`Q4_K_M`, ~32.9 GB, revision `d41263c`) with optional `Q4_0` MTP draft |
-| **Default local squad** | [`yellow-coder`](.opencode/agents/yellow-coder.md) (edit and test) and [`silver-scout`](.opencode/agents/silver-scout.md) (read-only explore and review) via [`opencode.json`](opencode.json) |
-| **Full hybrid squad** | 9 Rangers in [`examples/hybrid-opencode/`](examples/hybrid-opencode/), with Claude as Red's primary model and OpenAI as its startup fallback |
-| **Best local speed** | **13.28 s** median latency, **216.38 tok/s** prefill, **37.37 tok/s** decode, **746 MiB** min free VRAM (512 batch + MTP on RTX 3060 Ti) |
-| **Full measurements** | [Measured results and tuning notes](docs/results.md) |
+| **Local Command Center** | `Qwen4-35B-A3B` (`Q4_K_M`) on pinned `llama.cpp` `b13024`, served by the separate `qwen4-local` repository at `http://127.0.0.1:8080/v1` (model ID `qwen4`) |
+| **Local squad** | [`yellow-coder`](examples/local-opencode/.opencode/agents/yellow-coder.md) (edit and test) and [`silver-scout`](examples/local-opencode/.opencode/agents/silver-scout.md) (read-only explore and review) in [`examples/local-opencode/`](examples/local-opencode/) |
+| **Full hybrid squad** | 9 Rangers in [`examples/hybrid-opencode/`](examples/hybrid-opencode/), with Claude Opus 5.5 (`claude-agent/opus`) as Red's primary model and OpenAI as its startup fallback |
 
 ## Meet the Rangers
 
@@ -23,7 +21,7 @@ Each Ranger owns a clear slice of the coding workflow so high-reasoning cloud mo
 
 ```mermaid
 flowchart LR
-    subgraph Command["Local Command Center (workbench)"]
+    subgraph Command["Local Command Center (qwen4-local)"]
         W1["setup: download and verify SHA-256"] --> W2["serve: llama-server (GPU + CPU MoE, --jinja)"]
         W2 --> W3["bench: tok/s, TTFT, VRAM, tool-call check"]
         W2 --> W4["OpenAI API (127.0.0.1:8080/v1, model: qwen4)"]
@@ -74,45 +72,52 @@ See [the hybrid orchestration guide](docs/agents.md#3-mode-2-hybrid-orchestratio
 
 ### Prerequisites
 
-- **OS:** Linux x86-64 or WSL2 with a working NVIDIA driver
-- **Tools:** Python 3.12+ and `curl` (plus [OpenCode](https://opencode.ai) and optional Orca Desktop)
-- **Disk space:** About 36 GB free (about 37 GB with the optional 1.09 GB MTP draft model)
+- **Tools:** Python 3.12+ and [OpenCode](https://opencode.ai) (plus optional Orca Desktop)
+- **Local model:** The local squad needs the Qwen4 server from the separate `qwen4-local` repository
 
-### 1. Start the local Command Center
+### Start the local Command Center
 
-Run these commands from the repository root:
-
-```sh
-python3 -m workbench setup
-python3 -m workbench serve
-```
-
-- **Local chat UI:** [http://127.0.0.1:8080](http://127.0.0.1:8080)
-- **OpenAI-compatible API:** `http://127.0.0.1:8080/v1` with model ID `qwen4`
-
-`setup` downloads the pinned [llama.cpp CUDA 12.8 build](https://github.com/ggml-org/llama.cpp/releases/tag/b13024) and [three GGUF shards](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/tree/d41263c) into `.local/assets`. It resumes partial downloads and verifies SHA-256 digests before moving files into place.
-
-### 2. Benchmark speed, VRAM, and tool calling
-
-While the server is running, measure TTFT, prefill tok/s, decode tok/s, peak and minimum free VRAM (via `nvidia-smi`), and OpenAI tool-calling readiness in one command:
+Run these commands from the `qwen4-local` repository root:
 
 ```sh
-python3 -m workbench bench
+python3 -m qwen4 setup
+python3 -m qwen4 serve
 ```
 
-Pass `--json` to save structured metrics, or run `python3 -m workbench context-check` to verify four-turn recall past 4,096 input tokens.
-
-### 3. Reuse existing assets or change the port (optional)
-
-If you already downloaded the files elsewhere, point `serve` to a directory that contains `runtime/` and `models/` in the same layout:
-
-```sh
-python3 -m workbench serve --assets /path/to/existing/assets --port 8081
-```
+The server provides an OpenAI-compatible API at `http://127.0.0.1:8080/v1` with model ID `qwen4`. The `qwen4-local` README describes launch presets for your VRAM budget, the `bench` and `context-check` commands, and the measured results.
 
 ## OpenCode and Orca
 
-Out of the box, the repository root runs in **local-only mode** with zero cloud API keys using [`yellow-coder`](.opencode/agents/yellow-coder.md) and [`silver-scout`](.opencode/agents/silver-scout.md). For larger changes, adopt [`examples/hybrid-opencode/`](examples/hybrid-opencode/) so `red-lead` plans work and `black-review` / `white-final` verify the diff and test results.
+The repository root has no OpenCode project config, so the global Agent Rangers install applies here as it does in other repositories. Choose one of two squads:
+
+- **Hybrid squad (recommended):** [`examples/hybrid-opencode/`](examples/hybrid-opencode/). `red-lead` plans the work, delegates scoped tasks, and sends changes to `black-review` and `white-final`.
+- **Local squad:** [`examples/local-opencode/`](examples/local-opencode/). `yellow-coder` and `silver-scout` run with zero cloud API keys.
+
+### Install globally for all repositories
+
+Install the Rangers into `~/.config/opencode/` so that every repository can use them:
+
+```sh
+# Full 9-Ranger hybrid squad (preserves existing cloud providers in opencode.json)
+python3 -m workbench install-opencode --mode hybrid --set-default
+
+# Local squad (yellow-coder, silver-scout) in every project
+python3 -m workbench install-opencode --mode local --set-default
+```
+
+`--set-default` sets the global `default_agent`. In hybrid mode, it also hides the built-in `build` and `plan` agents, so `red-lead` is the only agent in the `Shift+Tab` cycle. A project's own `default_agent` still takes precedence.
+
+Add `--dry-run` to preview changes first, `--copy` to copy files instead of symlinking, or `--uninstall` to remove the managed Rangers, the `provider.local-llama` entry, and the hidden flags cleanly.
+
+### Start Red
+
+After the hybrid install, run `opencode` in any project. OpenCode 2 starts with `red-lead` on Claude Opus 5.5 (`claude-agent/opus`, `xhigh`) through the Claude Agent integration.
+
+If Claude is not connected, run `python3 -m workbench red-lead --project /path/to/project` instead. The launcher checks for Claude first, then an OpenAI fallback. [Model selection and provider checks](docs/agents.md#select-red-and-check-model-access)
+
+### Use the local squad
+
+The local squad follows this loop:
 
 ```mermaid
 flowchart LR
@@ -127,107 +132,29 @@ flowchart LR
     style R fill:#f1f5f9,stroke:#64748b,color:#0f172a
 ```
 
-### Start OpenCode (local squad)
+Use the local squad in one of two ways. Run `python3 -m qwen4 serve` in another terminal first.
 
-With `workbench serve` running in one terminal, launch OpenCode from the repository root:
-
-```sh
-opencode
-```
-
-OpenCode automatically loads [`opencode.json`](opencode.json), [`AGENTS.md`](AGENTS.md), and the local Rangers in [`.opencode/agents/`](.opencode/agents/).
+- Install it globally with `install-opencode --mode local --set-default`.
+- Copy [`examples/local-opencode/opencode.json`](examples/local-opencode/opencode.json) and its `.opencode/` directory into a project root. In that project, its `opencode.json` and agent files take precedence over the global install.
 
 | Local Ranger | File | Mode | Permissions | Role |
 | --- | --- | --- | --- | --- |
-| **`yellow-coder`** | [`.opencode/agents/yellow-coder.md`](.opencode/agents/yellow-coder.md) | `primary` (default) | File edits allowed, read-only Git and test commands allowed, other shell commands prompt | Make small, scoped patches and verify them with targeted unit tests |
-| **`silver-scout`** | [`.opencode/agents/silver-scout.md`](.opencode/agents/silver-scout.md) | `all` (`Tab` or `@silver-scout`) | Read-only (`edit` and `bash` denied) | Explore codebases safely and review diffs by severity with file and line citations |
-
-### Install globally for all repositories
-
-By default, `opencode.json` and `.opencode/agents/` apply only inside this repository. To use Agent Rangers in any repository, install them into `~/.config/opencode/`:
-
-```sh
-# Local squad (yellow-coder, silver-scout) in every project
-python3 -m workbench install-opencode --mode local
-
-# Full 9-Ranger hybrid squad (preserves existing cloud providers in opencode.json)
-python3 -m workbench install-opencode --mode hybrid --set-default
-```
-
-Add `--dry-run` to preview changes first, `--copy` to copy files instead of symlinking, or `--uninstall` to remove the managed Rangers and `provider.local-llama` entry cleanly.
-
-After the hybrid install, run `python3 -m workbench red-lead` to start a fresh Red session. The launcher checks for Claude first, then an OpenAI fallback. Plain `opencode` uses the repository's local-first default. [Model selection and provider checks](docs/agents.md#select-red-and-check-model-access)
+| **`yellow-coder`** | [`yellow-coder.md`](examples/local-opencode/.opencode/agents/yellow-coder.md) | `primary` (default) | File edits allowed, read-only Git and test commands allowed, other shell commands prompt | Make small, scoped patches and verify them with targeted unit tests |
+| **`silver-scout`** | [`silver-scout.md`](examples/local-opencode/.opencode/agents/silver-scout.md) | `all` (`Shift+Tab` or `@silver-scout`) | Read-only (`edit` and `bash` denied) | Explore codebases safely and review diffs by severity with file and line citations |
 
 ### Use with Orca Desktop
 
-Open this repository in Orca and start OpenCode from a worktree terminal on the same host as `llama-server`. OpenCode uses the provider settings in that worktree. Keep one active local inference turn at a time because the server uses a single slot (`-np 1`). [Orca's OpenCode support](https://orca.dev/docs/agents/supported)
+Open this repository in Orca and start OpenCode from a worktree terminal on the same host as `llama-server`. OpenCode uses the global Agent Rangers install and any project config in that worktree. Keep one active local inference turn at a time because the server uses a single slot (`-np 1`). [Orca's OpenCode support](https://orca.dev/docs/agents/supported)
 
 See the [verified OpenCode session](docs/agents.md#verified-opencode-session) for an example and the [agent guide](docs/agents.md#hybrid-handoff) for what to pass between local and cloud Rangers.
-
-## Performance and VRAM tuning
-
-On an 8 GiB GPU, keeping all MoE experts on the CPU leaves generous VRAM headroom. Moving later layers' experts onto the GPU, increasing prompt batch size, and enabling optional multi-token prediction (MTP) cut response times sharply.
-
-The chart shows the single-server expert placement comparison with the default 256/128 batch and MTP off.
-
-![Single-server expert placement on RTX 3060 Ti](docs/assets/expert-placement.svg)
-
-### Choose a launch command
-
-Pick a preset based on how much GPU memory you want to keep free for other applications. Measured figures come from a fixed coding patch prompt (1,482 input tokens, 240 output tokens) on the reference RTX 3060 Ti.
-
-| Goal | Command | Median latency | Decode speed | Min free VRAM |
-| --- | --- | ---: | ---: | ---: |
-| **Safe default** (all experts on CPU) | `python3 -m workbench serve` | 21.42 s | 26.42 tok/s | 3,406 MiB |
-| **Shared GPU** (balanced) | `python3 -m workbench serve --gpu-layers all --cpu-expert-layers 36` | 19.81 s (-7.5%) | 28.18 tok/s | 1,676 MiB |
-| **Dedicated GPU** (large batch) | `python3 -m workbench serve --gpu-layers all --cpu-expert-layers 34 --batch-size 512 --microbatch-size 256` | 14.58 s | 30.16 tok/s | 628 MiB |
-| **Fastest profile** (large batch + MTP) | See command below | **13.28 s** | **37.37 tok/s** | 746 MiB |
-
-For the fastest measured profile, download the optional 1.09 GB MTP draft model and keep the first 36 layers' experts on the CPU to leave room for the draft buffers:
-
-```sh
-python3 -m workbench setup --mtp
-LLAMA_ARG_CACHE_RAM=512 LLAMA_ARG_CTX_CHECKPOINTS=2 \
-  python3 -m workbench serve --context 16384 --gpu-layers all --cpu-expert-layers 36 \
-  --batch-size 512 --microbatch-size 256 --mtp
-```
-
-If you need a smaller context window or more room for another GPU workload, pass `--context 8192` or `--gpu-layers 26`. See the [expert placement comparison](docs/results.md#single-server-expert-placement) and the [batching and MTP comparison](docs/results.md#prompt-batching-and-multi-token-prediction) for full measurement details.
-
-### Default llama.cpp settings
-
-The [launcher](workbench/server.py) starts `llama-server` with these defaults. For full flag descriptions, see the [llama.cpp server options](https://github.com/ggml-org/llama.cpp/blob/b13024/tools/server/README.md).
-
-| Area | Default flags | Purpose |
-| --- | --- | --- |
-| **Tool calling** | `--jinja` | Enable Qwen4's native Jinja chat and tool-calling templates required by OpenCode and Orca. |
-| **Context and slots** | `-c 16384 -np 1` | One chat slot with 16,384 tokens shared by history, tool schemas, input, and output. |
-| **CPU/GPU placement** | `--cpu-moe -ngl auto` | Keep MoE experts in host memory and let `llama.cpp` place other layers on the GPU. |
-| **Model loading** | `--load-mode mmap --lazy-mode on` | Memory-map the GGUF shards and read rows of the large per-layer embedding table on demand. |
-| **CPU threads** | `-t 6 -tb 6` | Use six CPU threads for generation and prompt processing. |
-| **Prompt batching** | `-b 256 -ub 128 -fa auto` | Use batches up to 256 tokens, microbatches up to 128, and automatic Flash Attention selection. |
-| **Reasoning** | `--reasoning off` | Keep routine agent tool calls and edits fast instead of spending tokens on long chain-of-thought. |
-
-## Reference machine
-
-| Component | Specification |
-| --- | --- |
-| **GPU** | NVIDIA GeForce RTX 3060 Ti, 8 GiB VRAM |
-| **CPU** | AMD Ryzen 5 5600X, 6 cores and 12 threads |
-| **RAM** | 48 GB on the Windows host, about 23 GiB visible to WSL2 |
-| **OS** | Ubuntu 24.04.5 LTS on WSL2, x86-64 |
-| **Runtime** | `llama.cpp` `b13024`, Ubuntu x64 CUDA 12.8 build |
-| **Model** | `ggml-org` Qwen4-35B-A3B `Q4_K_M`, GGUF revision `d41263c` (~32.9 GB across three shards, plus optional 1.09 GB `Q4_0` MTP draft) |
 
 ## Repository layout
 
 | Path | Responsibility |
 | --- | --- |
-| [`opencode.json`](opencode.json) | Default local-only OpenCode provider, `qwen4` model limits, compaction, and `yellow-coder` default |
-| [`.opencode/agents/`](.opencode/agents/) | Default local Ranger definitions (`yellow-coder.md` and `silver-scout.md`) |
-| [`examples/hybrid-opencode/`](examples/hybrid-opencode/) | Full 9-Ranger hybrid templates (`red-lead` through `white-final`) |
+| [`examples/local-opencode/`](examples/local-opencode/) | Local-only OpenCode config (`qwen4` provider, model limits, compaction, `yellow-coder` default) and the 2 local Ranger templates |
+| [`examples/hybrid-opencode/`](examples/hybrid-opencode/) | Full 9-Ranger hybrid templates (`red-lead` through `white-final`) and a config that makes `red-lead` the only primary agent |
 | [`AGENTS.md`](AGENTS.md) | Shared workspace conventions and 16K context guidelines for all Rangers |
-| [`workbench/`](workbench/) | Local Command Center: verified downloads, `llama-server` launcher, `bench`, `context-check`, and global `install-opencode` |
-| [`tests/`](tests/) | Unit tests for serving benchmark metrics, SSE parsing, VRAM sampling, and tool-call checks |
-| [`docs/`](docs/) | Agent Rangers guide ([`agents.md`](docs/agents.md)), measured results ([`results.md`](docs/results.md)), and SVG charts |
-| `.local/` | Git-ignored model weights, runtimes, and local logs |
+| [`workbench/`](workbench/) | Global `install-opencode` command and the `red-lead` launcher |
+| [`tests/`](tests/) | Unit tests for the OpenCode installer and Red's model selection |
+| [`docs/`](docs/) | Agent Rangers guide ([`agents.md`](docs/agents.md)) and the roster SVG chart |
