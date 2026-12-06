@@ -19,5 +19,6 @@
 ## Verification commands
 
 - Run unit tests: `python3 -m unittest discover -s tests`
+- Preview global OpenCode installation: `python3 -m workbench install-opencode --mode hybrid --dry-run`
 - Measure serving speed, VRAM, and tool calling against a running server: `python3 -m workbench bench`
 - Verify long-context recall against a running server: `python3 -m workbench context-check`

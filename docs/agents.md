@@ -134,9 +134,29 @@ If Claude is unavailable due to quota limits, outages, or personal account setup
 - **Escalate fast after 2 local failures:** If `@yellow-coder` fails tests twice on the same task, `@red-lead` hands the failure log directly to `@blue-coder` rather than looping locally.
 - **Skip `white-final` on fast-track tasks:** Docs-only edits (`@pink-ui`) and trivial local fixes (`@yellow-coder`) that pass unit tests cleanly do not need the full two-stage cloud review.
 
-### How to adopt the hybrid templates
+### How to install globally (all repositories)
 
-Copy [`examples/hybrid-opencode/opencode.json`](../examples/hybrid-opencode/opencode.json) and [`examples/hybrid-opencode/.opencode/agents/`](../examples/hybrid-opencode/.opencode/agents/) into your target project (or `~/.config/opencode/`), then update the `model:` field in each cloud Ranger file to match the exact provider and model IDs configured in your OpenCode environment. Both local Rangers (`yellow-coder` and `silver-scout`) already point to `local-llama/qwen4`.
+Because project-level `opencode.json` and `.opencode/agents/` apply only inside this repository, use the built-in installer to enable Agent Rangers globally in `~/.config/opencode/`:
+
+```sh
+# Preview changes without modifying any files
+python3 -m workbench install-opencode --mode hybrid --dry-run
+
+# Install the local 2-Ranger squad globally
+python3 -m workbench install-opencode --mode local
+
+# Install the full 9-Ranger hybrid squad globally and set red-lead as default
+python3 -m workbench install-opencode --mode hybrid --set-default
+```
+
+What `install-opencode` does safely:
+
+- Merges `provider.local-llama` into `~/.config/opencode/opencode.json` without removing existing cloud providers (`anthropic`, `openai`, `google`, or others).
+- Preserves your existing `default_agent` unless `--set-default` is passed (or `opencode.json` is newly created).
+- Symlinks the chosen Ranger `.md` files into `~/.config/opencode/agents/` (pass `--copy` to copy instead), refuses to overwrite non-managed files without `--force`, and cleans up stale Ranger links when switching between `local` and `hybrid`.
+- Supports `--uninstall` to remove only the managed Ranger files and `provider.local-llama`.
+
+After installing `hybrid` mode, update the `model:` field in each cloud Ranger file to match the exact provider and model IDs configured in your OpenCode environment. Both local Rangers (`yellow-coder` and `silver-scout`) already point to `local-llama/qwen4`.
 
 ## Hybrid handoff
 

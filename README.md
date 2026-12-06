@@ -142,6 +142,20 @@ OpenCode automatically loads [`opencode.json`](opencode.json), [`AGENTS.md`](AGE
 | **`yellow-coder`** | [`.opencode/agents/yellow-coder.md`](.opencode/agents/yellow-coder.md) | `primary` (default) | File edits allowed, read-only Git and test commands allowed, other shell commands prompt | Make small, scoped patches and verify them with targeted unit tests |
 | **`silver-scout`** | [`.opencode/agents/silver-scout.md`](.opencode/agents/silver-scout.md) | `all` (`Tab` or `@silver-scout`) | Read-only (`edit` and `bash` denied) | Explore codebases safely and review diffs by severity with file and line citations |
 
+### Install globally for all repositories
+
+By default, `opencode.json` and `.opencode/agents/` apply only inside this repository. To use Agent Rangers in any repository, install them into `~/.config/opencode/`:
+
+```sh
+# Local squad (yellow-coder, silver-scout) in every project
+python3 -m workbench install-opencode --mode local
+
+# Full 9-Ranger hybrid squad (preserves existing cloud providers in opencode.json)
+python3 -m workbench install-opencode --mode hybrid --set-default
+```
+
+Add `--dry-run` to preview changes first, `--copy` to copy files instead of symlinking, or `--uninstall` to remove the managed Rangers and `provider.local-llama` entry cleanly.
+
 ### Use with Orca Desktop
 
 Open this repository in Orca and start OpenCode from a worktree terminal on the same host as `llama-server`. OpenCode uses the provider settings in that worktree. Keep one active local inference turn at a time because the server uses a single slot (`-np 1`). [Orca's OpenCode support](https://orca.dev/docs/agents/supported)
@@ -211,7 +225,7 @@ The [launcher](workbench/server.py) starts `llama-server` with these defaults. F
 | [`.opencode/agents/`](.opencode/agents/) | Default local Ranger definitions (`yellow-coder.md` and `silver-scout.md`) |
 | [`examples/hybrid-opencode/`](examples/hybrid-opencode/) | Full 9-Ranger hybrid templates (`red-lead` through `white-final`) with Claude-to-Gemini fallback |
 | [`AGENTS.md`](AGENTS.md) | Shared workspace conventions and 16K context guidelines for all Rangers |
-| [`workbench/`](workbench/) | Local Command Center: verified downloads, `llama-server` launcher, localhost client, `bench`, and `context-check` |
+| [`workbench/`](workbench/) | Local Command Center: verified downloads, `llama-server` launcher, `bench`, `context-check`, and global `install-opencode` |
 | [`tests/`](tests/) | Unit tests for serving benchmark metrics, SSE parsing, VRAM sampling, and tool-call checks |
 | [`docs/`](docs/) | Agent Rangers guide ([`agents.md`](docs/agents.md)), measured results ([`results.md`](docs/results.md)), and SVG charts |
 | `.local/` | Git-ignored model weights, runtimes, and local logs |
