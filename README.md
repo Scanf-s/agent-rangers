@@ -11,7 +11,7 @@ Color-coded coding agent orchestration combining cloud frontier models, Gemini t
 | **Core purpose** | Route coding work across specialized `color-role` agents in **OpenCode** and **Orca Desktop**, offloading routine lookup and small patches to local GPU inference |
 | **Local Command Center** | Pinned `llama.cpp` `b13024` (CUDA 12.8, `--jinja`) serving `Qwen4-35B-A3B` (`Q4_K_M`, ~32.9 GB, revision `d41263c`) with optional `Q4_0` MTP draft |
 | **Default local squad** | [`yellow-coder`](.opencode/agents/yellow-coder.md) (edit and test) and [`silver-scout`](.opencode/agents/silver-scout.md) (read-only explore and review) via [`opencode.json`](opencode.json) |
-| **Full hybrid squad** | 9 Rangers in [`examples/hybrid-opencode/`](examples/hybrid-opencode/) (`red-lead`, `blue-coder`, `yellow-coder`, `silver-scout`, `cyan-scout`, `pink-ui`, `green-arch`, `black-review`, `white-final`) with Gemini fallback if Claude is unavailable |
+| **Full hybrid squad** | 9 Rangers in [`examples/hybrid-opencode/`](examples/hybrid-opencode/), with Claude as Red's primary model and OpenAI as its startup fallback |
 | **Best local speed** | **13.28 s** median latency, **216.38 tok/s** prefill, **37.37 tok/s** decode, **746 MiB** min free VRAM (512 batch + MTP on RTX 3060 Ti) |
 | **Full measurements** | [Measured results and tuning notes](docs/results.md) |
 
@@ -58,7 +58,7 @@ flowchart LR
 
 | Ranger | Tier | Primary model and effort (with Claude fallback) | Role |
 | --- | --- | --- | --- |
-| **`red-lead`** | Cloud Leader | `Claude 5.5 Opus (xhigh)` (fallback: `Gemini Neon high/xhigh`) | Task breakdown, routing, escalation |
+| **`red-lead`** | Cloud Leader | `Claude 5.5 Opus (xhigh)` (fallback: GPT‑6.2 Sol or GPT‑6.1 Sol) | Task breakdown, routing, escalation |
 | **`blue-coder`** | Cloud Core | `Claude 5.5 Sonnet (xhigh)` (fallback: `Gemini Neon/Carbon high`) | Multi-file core logic and escalations after 2 local failures |
 | **`yellow-coder`** | Local GPU | **Local `Qwen4-35B-A3B`** (`--reasoning off`, 16K) | Scoped 1 to 2 file edits and targeted unit tests |
 | **`silver-scout`** | Local GPU | **Local `Qwen4-35B-A3B`** (`--reasoning off`, 16K) | Read-only file lookup and short diff review |
@@ -156,6 +156,8 @@ python3 -m workbench install-opencode --mode hybrid --set-default
 
 Add `--dry-run` to preview changes first, `--copy` to copy files instead of symlinking, or `--uninstall` to remove the managed Rangers and `provider.local-llama` entry cleanly.
 
+After the hybrid install, run `python3 -m workbench red-lead` to start a fresh Red session. The launcher checks for Claude first, then an OpenAI fallback. Plain `opencode` uses the repository's local-first default. [Model selection and provider checks](docs/agents.md#select-red-and-check-model-access)
+
 ### Use with Orca Desktop
 
 Open this repository in Orca and start OpenCode from a worktree terminal on the same host as `llama-server`. OpenCode uses the provider settings in that worktree. Keep one active local inference turn at a time because the server uses a single slot (`-np 1`). [Orca's OpenCode support](https://orca.dev/docs/agents/supported)
@@ -223,7 +225,7 @@ The [launcher](workbench/server.py) starts `llama-server` with these defaults. F
 | --- | --- |
 | [`opencode.json`](opencode.json) | Default local-only OpenCode provider, `qwen4` model limits, compaction, and `yellow-coder` default |
 | [`.opencode/agents/`](.opencode/agents/) | Default local Ranger definitions (`yellow-coder.md` and `silver-scout.md`) |
-| [`examples/hybrid-opencode/`](examples/hybrid-opencode/) | Full 9-Ranger hybrid templates (`red-lead` through `white-final`) with Claude-to-Gemini fallback |
+| [`examples/hybrid-opencode/`](examples/hybrid-opencode/) | Full 9-Ranger hybrid templates (`red-lead` through `white-final`) |
 | [`AGENTS.md`](AGENTS.md) | Shared workspace conventions and 16K context guidelines for all Rangers |
 | [`workbench/`](workbench/) | Local Command Center: verified downloads, `llama-server` launcher, `bench`, `context-check`, and global `install-opencode` |
 | [`tests/`](tests/) | Unit tests for serving benchmark metrics, SSE parsing, VRAM sampling, and tool-call checks |

@@ -3,6 +3,7 @@ description: "[Cyan / Parallel Scout] Concurrent read-only scans and >16K log an
 mode: subagent
 # Replace with your configured Gemini Hydrogen (low effort) provider/model ID
 model: google/gemini-4-hydrogen
+variant: low
 temperature: 0.1
 tools:
   write: false

@@ -2,7 +2,8 @@
 description: "[White / Final Gate] Final merge approval for core logic, security, and regressions (GPT 6.2 Astra high)"
 mode: subagent
 # Replace with your configured GPT 6.2 Astra (high effort) provider/model ID
-model: openai/gpt-6-2-astra
+model: openai/gpt-6.2-astra
+variant: high
 temperature: 0.1
 tools:
   write: false

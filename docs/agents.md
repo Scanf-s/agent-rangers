@@ -80,7 +80,7 @@ The full **Agent Rangers** squad in [`examples/hybrid-opencode/`](../examples/hy
 
 ```mermaid
 flowchart TD
-    R["red-lead: Claude 5.5 Opus (xhigh) / Fallback: Gemini Neon"]
+    R["red-lead: Claude 5.5 Opus (xhigh) / Fallback: OpenAI Sol"]
 
     R -->|"16K single lookup or scoped fix"| L["yellow-coder & silver-scout: Local Qwen4"]
     R -->|"Parallel scan or >16K logs"| CY["cyan-scout: Gemini Hydrogen (low)"]
@@ -109,7 +109,7 @@ flowchart TD
 
 | Ranger | Template | Primary model and effort | Fallback if Claude is unavailable | Responsibility |
 | --- | --- | --- | --- | --- |
-| **`red-lead`** | [`red-lead.md`](../examples/hybrid-opencode/.opencode/agents/red-lead.md) | `Claude 5.5 Opus (xhigh)` | **Gemini Neon (`high` / `xhigh`)** | Leader and orchestrator: task breakdown, routing, escalation |
+| **`red-lead`** | [`red-lead.md`](../examples/hybrid-opencode/.opencode/agents/red-lead.md) | `Claude 5.5 Opus (xhigh)` | **GPT‑6.2 Sol or GPT‑6.1 Sol at startup** | Leader and orchestrator: task breakdown, routing, escalation |
 | **`blue-coder`** | [`blue-coder.md`](../examples/hybrid-opencode/.opencode/agents/blue-coder.md) | `Claude 5.5 Sonnet (xhigh)` | **Gemini Neon (`high`)** or **Carbon (`high`)** | Core backend and multi-file logic, escalations after 2 local failures |
 | **`yellow-coder`** | [`yellow-coder.md`](../examples/hybrid-opencode/.opencode/agents/yellow-coder.md) | **Local `Qwen4-35B-A3B`** (`--reasoning off`) | Same (local) | Fast scoped 1 to 2 file edits, unit tests, lint or simple build fixes |
 | **`silver-scout`** | [`silver-scout.md`](../examples/hybrid-opencode/.opencode/agents/silver-scout.md) | **Local `Qwen4-35B-A3B`** (`--reasoning off`) | Same (local) | Read-only file lookup and short diff summaries within 16K context |
@@ -119,13 +119,12 @@ flowchart TD
 | **`black-review`** | [`black-review.md`](../examples/hybrid-opencode/.opencode/agents/black-review.md) | `GPT 6.2 Sol (high)` | Same | First-pass code review for bugs, edge cases, and missing tests |
 | **`white-final`** | [`white-final.md`](../examples/hybrid-opencode/.opencode/agents/white-final.md) | `GPT 6.2 Astra (high)` | Same | Sixth Ranger final merge gate for core logic, concurrency, security, and regressions |
 
-### Claude fallback (Gemini + GPT + Local)
+### Cloud fallbacks
 
-If Claude is unavailable due to quota limits, outages, or personal account setup, switch only two files (`red-lead.md` and `blue-coder.md`) to Gemini:
-
-- **`red-lead` -> Gemini Neon (`high` or `xhigh`):** Preserves strong task decomposition and large-context coordination across files.
+- **`red-lead` -> OpenAI Sol:** The [Red launcher](#select-red-and-check-model-access) prefers Claude if its model is listed for the target project, then GPT‑6.2 Sol, then GPT‑6.1 Sol. The choice applies when a new session starts. If a provider fails during a session, use `/models` to switch the current session manually.
 - **`blue-coder` -> Gemini Neon (`high`):** Handles complex multi-file logic and escalations from `@yellow-coder` (or use **Gemini Carbon (`high`)** for faster, medium-complexity edits).
-- **Cross-family review stays intact:** Because `black-review` (`GPT 6.2 Sol`) and `white-final` (`GPT 6.2 Astra`) remain on GPT, code written by Gemini or local Qwen4 is still verified by an independent model family.
+
+Apply Blue's fallback by editing its `model` and `variant` fields. The review agents use their configured OpenAI models when available.
 
 ### Routing and effort rules
 
@@ -136,7 +135,7 @@ If Claude is unavailable due to quota limits, outages, or personal account setup
 
 ### How to install globally (all repositories)
 
-Because project-level `opencode.json` and `.opencode/agents/` apply only inside this repository, use the built-in installer to enable Agent Rangers globally in `~/.config/opencode/`:
+Use the installer to make the Rangers available across projects. It writes to OpenCode's user config directory, normally `~/.config/opencode/`.
 
 ```sh
 # Preview changes without modifying any files
@@ -151,12 +150,27 @@ python3 -m workbench install-opencode --mode hybrid --set-default
 
 What `install-opencode` does safely:
 
-- Merges `provider.local-llama` into `~/.config/opencode/opencode.json` without removing existing cloud providers (`anthropic`, `openai`, `google`, or others).
-- Preserves your existing `default_agent` unless `--set-default` is passed (or `opencode.json` is newly created).
+- Merges `provider.local-llama` into the existing `opencode.jsonc` or `opencode.json` and preserves the other providers. If JSONC comments or trailing commas need normalization, the installer prints the path to a backup of the original file.
+- Updates the global `default_agent` when `--set-default` is passed or a config file is created. A project's own default takes precedence.
 - Symlinks the chosen Ranger `.md` files into `~/.config/opencode/agents/` (pass `--copy` to copy instead), refuses to overwrite non-managed files without `--force`, and cleans up stale Ranger links when switching between `local` and `hybrid`.
 - Supports `--uninstall` to remove only the managed Ranger files and `provider.local-llama`.
 
-After installing `hybrid` mode, update the `model:` field in each cloud Ranger file to match the exact provider and model IDs configured in your OpenCode environment. Both local Rangers (`yellow-coder` and `silver-scout`) already point to `local-llama/qwen4`.
+### Select Red and check model access
+
+The Agent Rangers repository root defaults to `yellow-coder` so the local setup can start without cloud credentials. After the hybrid install, use the launcher from the Agent Rangers checkout. Point `--project` at the repository you want to work on.
+
+```sh
+python3 -m workbench red-lead --project /path/to/project --dry-run
+python3 -m workbench red-lead --project /path/to/project
+```
+
+For an Orca worktree terminal, run the same launcher with `PYTHONPATH` pointing at the Agent Rangers checkout. The current directory is the project if `--project` is omitted.
+
+```sh
+PYTHONPATH=/path/to/agent-rangers python3 -m workbench red-lead
+```
+
+In OpenCode 1.x, `opencode agent list` checks discovery and `opencode debug agent red-lead` shows the resolved profile. Use `opencode models anthropic` to check the model against the active provider configuration. Connect any cloud provider required by your chosen Rangers through OpenCode's `/connect` command. If you use a different provider or subscription integration, use the exact model ID listed for that connection. An existing session keeps its selected agent and model. [OpenCode agent selection](https://opencode.ai/docs/agents/#selection) · [OpenCode provider setup](https://opencode.ai/docs/providers/#setup)
 
 ## Hybrid handoff
 

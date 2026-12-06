@@ -3,6 +3,7 @@ description: "[Green / Context Architect] On-demand large-context specs, UI arch
 mode: subagent
 # Replace with your configured Gemini Neon (high effort) provider/model ID
 model: google/gemini-4-neon
+variant: high
 temperature: 0.1
 tools:
   write: false

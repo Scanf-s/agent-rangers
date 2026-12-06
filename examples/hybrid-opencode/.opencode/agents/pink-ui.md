@@ -3,6 +3,7 @@ description: "[Pink / UI & Docs] Technical docs, Mermaid/SVG visuals, and fronte
 mode: subagent
 # Replace with your configured Gemini Carbon (medium for docs, high for complex UI) provider/model ID
 model: google/gemini-4-carbon
+variant: medium
 temperature: 0.2
 permission:
   edit: allow

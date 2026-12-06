@@ -3,7 +3,8 @@ description: "[Blue / Core Coder] Complex multi-file logic and escalations from 
 mode: subagent
 # Primary target: Claude 5.5 Sonnet (xhigh effort)
 # Fallback when Claude is unavailable: google/gemini-4-neon (high) or google/gemini-4-carbon (high)
-model: anthropic/claude-5-5-sonnet
+model: anthropic/claude-sonnet-5-5
+variant: xhigh
 permission:
   edit: allow
   bash:

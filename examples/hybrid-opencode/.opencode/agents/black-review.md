@@ -2,7 +2,8 @@
 description: "[Black / First-Pass Reviewer] Code review for bugs, edge cases, and missing tests (GPT 6.2 Sol high)"
 mode: subagent
 # Replace with your configured GPT 6.2 Sol (high effort) provider/model ID
-model: openai/gpt-6-2-sol
+model: openai/gpt-6.2-sol
+variant: high
 temperature: 0.1
 tools:
   write: false

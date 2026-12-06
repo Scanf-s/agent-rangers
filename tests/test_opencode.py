@@ -2,15 +2,42 @@
 
 import json
 from pathlib import Path
+from subprocess import CompletedProcess
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
 from workbench.opencode import (
     MANAGED_AGENTS,
     format_install_summary,
     install_opencode,
+    launch_red_lead,
     uninstall_opencode,
 )
+
+
+class RedLeadTests(unittest.TestCase):
+    def test_uses_claude_or_the_newest_available_sol(self) -> None:
+        primary = 'anthropic/claude-opus-5-5'
+        preferred = 'openai/gpt-6.2-sol'
+        compatible = 'openai/gpt-6.1-sol'
+        for catalog, selected in (
+            ((compatible, preferred, primary), primary),
+            ((compatible, preferred), preferred),
+            ((compatible, 'local-llama/qwen4'), compatible),
+        ):
+            with self.subTest(selected=selected), TemporaryDirectory() as directory:
+                project = Path(directory)
+                listing = CompletedProcess([], 0, stdout='\n'.join(catalog))
+                with (patch('workbench.opencode.shutil.which', return_value='/usr/bin/opencode'),
+                      patch('workbench.opencode.subprocess.run', return_value=listing) as models,
+                      patch('workbench.opencode.os.execv') as launch,
+                      patch('builtins.print')):
+                    launch_red_lead(project)
+                self.assertEqual(models.call_args.kwargs['cwd'], project)
+                launch.assert_called_once_with('/usr/bin/opencode', [
+                    '/usr/bin/opencode', '--agent', 'red-lead', '--model', selected, str(project),
+                ])
 
 
 class InstallOpenCodeTests(unittest.TestCase):
@@ -43,7 +70,7 @@ class InstallOpenCodeTests(unittest.TestCase):
 
             existing_config = {
                 '$schema': 'https://opencode.ai/config.json',
-                'model': 'anthropic/claude-5-5-opus',
+                'model': 'anthropic/claude-opus-5-5',
                 'default_agent': 'my-existing-agent',
                 'provider': {
                     'anthropic': {'options': {'apiKey': 'keep-me'}},
@@ -72,6 +99,37 @@ class InstallOpenCodeTests(unittest.TestCase):
             self.assertEqual(len(switched['removed_stale_agents']), 7)
             self.assertTrue(custom_agent.is_file())
             self.assertFalse((agents_dir / 'red-lead.md').exists())
+
+    def test_updates_jsonc_default_without_touching_other_config(self) -> None:
+        with TemporaryDirectory() as tmp:
+            target = Path(tmp)
+            secondary = target / 'opencode.json'
+            secondary.write_text('{"username":"other"}\n', encoding='utf-8')
+            config = target / 'opencode.jsonc'
+            original = '''{
+                // Keep a copy of this comment when normalizing JSONC.
+                "default_agent": "plan",
+                "provider": {"custom": {"options": {"baseURL": "https://example.test/v1"}},},
+            }
+            '''
+            config.write_text(original, encoding='utf-8')
+
+            preview = install_opencode(mode='hybrid', target=target, set_default=True, dry_run=True)
+            self.assertEqual(preview['config_path'], str(config))
+            self.assertEqual(config.read_text(encoding='utf-8'), original)
+
+            result = install_opencode(mode='hybrid', target=target, set_default=True)
+            self.assertEqual(Path(result['config_backup']).read_text(encoding='utf-8'), original)
+            updated = json.loads(config.read_text(encoding='utf-8'))
+            self.assertEqual(updated['default_agent'], 'red-lead')
+            self.assertEqual(updated['provider']['custom']['options']['baseURL'], 'https://example.test/v1')
+            self.assertIn('local-llama', updated['provider'])
+            self.assertEqual(secondary.read_text(encoding='utf-8'), '{"username":"other"}\n')
+
+            uninstall_opencode(target=target)
+            updated = json.loads(config.read_text(encoding='utf-8'))
+            self.assertNotIn('local-llama', updated['provider'])
+            self.assertIn('custom', updated['provider'])
 
     def test_dry_run_makes_no_changes(self) -> None:
         with TemporaryDirectory() as tmp:

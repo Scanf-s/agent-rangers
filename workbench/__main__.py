@@ -6,7 +6,7 @@ import subprocess
 from .assets import setup
 from .bench import format_report, run_benchmark
 from .context_check import context_check
-from .opencode import format_install_summary, install_opencode, uninstall_opencode
+from .opencode import format_install_summary, install_opencode, launch_red_lead, uninstall_opencode
 from .server import LocalServer, launch
 
 
@@ -71,6 +71,10 @@ def main() -> None:
     oc_install.add_argument('--uninstall', action='store_true',
                             help='Remove managed Agent Rangers and provider.local-llama from target')
 
+    red = commands.add_parser('red-lead', help='Open Red with Claude or the connected OpenAI fallback')
+    red.add_argument('--project', type=Path, default=Path.cwd(), help='Project directory to open')
+    red.add_argument('--dry-run', action='store_true', help='Show the selected model without starting a session')
+
     for command in (serve, check, bench, oc_install):
         command.add_argument('--port', type=int, default=8080)
         command.add_argument('--model', default='qwen4')
@@ -112,6 +116,8 @@ def main() -> None:
                     dry_run=args.dry_run,
                 )
             print(format_install_summary(result))
+        elif args.command == 'red-lead':
+            launch_red_lead(args.project, dry_run=args.dry_run)
         else:
             context_check(LocalServer(args.port, args.model))
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
