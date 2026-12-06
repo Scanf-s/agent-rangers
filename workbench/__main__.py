@@ -21,6 +21,8 @@ def main() -> None:
     serve.add_argument('--assets', type=Path, default=DEFAULT_ASSETS)
     serve.add_argument('--context', type=int, default=16384)
     serve.add_argument('--gpu-layers', default='auto')
+    serve.add_argument('--cpu-expert-layers', type=int,
+                       help='Keep the first N layers of MoE experts on CPU (default: all)')
 
     check = commands.add_parser('context-check', help='Run a four-turn recall check')
     for command in (serve, check):
@@ -32,7 +34,8 @@ def main() -> None:
         if args.command == 'setup':
             setup(args.assets.resolve())
         elif args.command == 'serve':
-            launch(args.assets.resolve(), args.context, args.port, args.gpu_layers, args.model)
+            launch(args.assets.resolve(), args.context, args.port, args.gpu_layers, args.model,
+                   cpu_expert_layers=args.cpu_expert_layers)
         else:
             context_check(LocalServer(args.port, args.model))
     except (OSError, ValueError, subprocess.CalledProcessError) as error:

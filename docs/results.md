@@ -13,10 +13,23 @@ The original server reached 4,095 tokens and truncated a long Rust answer. A sep
 
 A later Rust KV cache generation used high reasoning effort. The server reported 9,505 generated tokens, 22.9 tokens/s, and 439 seconds of prompt processing plus decoding. The resulting library failed to compile. Track build and test results alongside elapsed time when deciding how much reasoning to spend on a coding task.
 
+## Single-server expert placement
+
+Both prior server instances were stopped. The GPU had 6,863 MiB free before loading a model. Each configuration ran alone with a 16K context, one slot, six CPU threads, `-ngl all`, and reasoning and prompt caching disabled. We used the same Streambrew validation-fix request throughout. The first request warmed each server, followed by three timed requests. Every timed request processed 1,482 input tokens, generated 240 output tokens, and produced the same patch. That patch passed all three CTests.
+
+| Expert placement | First token, median | Prefill, median | Decode, median | Total, median | Minimum free VRAM |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| All experts on CPU | 12.37 s | 119.84 tok/s | 26.42 tok/s | 21.42 s | 3,406 MiB |
+| First 38 layers' experts on CPU | 11.92 s | 124.37 tok/s | 27.09 tok/s | 20.35 s | 2,530 MiB |
+| First 36 layers' experts on CPU | 11.33 s | 130.89 tok/s | 28.18 tok/s | 19.81 s | 1,676 MiB |
+| First 34 layers' experts on CPU | 10.61 s | 139.78 tok/s | 29.90 tok/s | 18.63 s | 805 MiB |
+
+The 34-layer setting cut response time by 13% for this request. The 36-layer setting cut it by 7.5% and left 871 MiB more GPU memory free. These figures describe warmed runs for one prompt on this machine.
+
 ## Where to tune next
 
-1. **Use one server for steady-state comparisons.** The 8080 instance and the temporary 8081 context-check instance left 818 MiB free on the GPU when sampled together. Finish any work on 8081 and use a single slot on the primary server for the next experiment.
-2. **Move a few layers' experts to VRAM.** With one server and the same 16K context, try `--n-cpu-moe 38`, then `36`, as the expert placement option in place of `--cpu-moe`. Each value keeps the first `N` layers' experts on the CPU. The table estimates memory from the pinned GGUF using `llama-fit-params --fit-print on`, `-ngl all`, and the same batch settings as the reference launcher. It covers model, context, and compute buffers. Check free VRAM at launch and measure tokens/s for each placement. [llama.cpp placement options](https://github.com/ggml-org/llama.cpp/blob/b13024/tools/server/README.md)
+1. **Use one server for steady-state comparisons.** The original 8080 instance and temporary 8081 context-check instance left 818 MiB free on the GPU when sampled together. Use one server and one slot when comparing request latency.
+2. **Choose expert placement for the available VRAM.** `--cpu-expert-layers 34` was fastest here. Use `36` when sharing the GPU. The launcher translates the count to llama.cpp's `--n-cpu-moe N`, which keeps the first `N` layers' experts on the CPU. The table estimates model, context, and compute buffers from the pinned GGUF using `llama-fit-params --fit-print on`, `-ngl all`, and the reference batch settings. Check free VRAM at launch before widening GPU placement. [llama.cpp placement options](https://github.com/ggml-org/llama.cpp/blob/b13024/tools/server/README.md)
 
    | Expert placement | Estimated VRAM | Increase from all experts on CPU |
    | --- | ---: | ---: |
@@ -31,7 +44,7 @@ A later Rust KV cache generation used high reasoning effort. The server reported
 
 If warm requests still show sustained swap-in or swap-out in `vmstat 1`, compare the single-server run with more WSL memory. The host has 48 GB and WSL2 currently sees about 23 GiB. Additional guest memory can keep more mapped weights resident when there is paging pressure.
 
-Keep prompt, reasoning effort, output cap, and cache conditions fixed when comparing hardware settings. Record time to first token, decode tokens/s, free VRAM, and whether the generated patch passes. The placement table is a memory estimate. No placement change or speed test was run on the active chat instances to produce it.
+Keep prompt, reasoning effort, output cap, and cache conditions fixed when comparing hardware settings. Record time to first token, decode tokens/s, free VRAM, and whether the generated patch passes. The memory estimates help choose candidates before restarting a server. The measured timings above come from the separate single-server test.
 
 ## Development tasks
 

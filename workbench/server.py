@@ -30,7 +30,10 @@ class LocalServer:
         return {'seconds': round(time.monotonic() - start, 3), 'response': result}
 
 
-def launch(root: Path, context: int, port: int, gpu_layers: str, model: str) -> None:
+def launch(root: Path, context: int, port: int, gpu_layers: str, model: str, *,
+           cpu_expert_layers: int | None = None) -> None:
+    if cpu_expert_layers is not None and cpu_expert_layers < 0:
+        raise ValueError('--cpu-expert-layers must be nonnegative')
     runtime = root / 'runtime' / RUNTIME_DIR
     cuda = root / 'runtime' / CUDA_DIR
     executable = runtime / 'llama-server'
@@ -46,8 +49,9 @@ def launch(root: Path, context: int, port: int, gpu_layers: str, model: str) -> 
     if existing := os.environ.get('LD_LIBRARY_PATH'):
         libraries.append(existing)
 
+    experts = ['--cpu-moe'] if cpu_expert_layers is None else ['--n-cpu-moe', str(cpu_expert_layers)]
     args = [str(executable), '-m', str(root / 'models' / MODEL_FILE),
-            '--load-mode', 'mmap', '--lazy-mode', 'on', '--cpu-moe', '-ngl', gpu_layers,
+            '--load-mode', 'mmap', '--lazy-mode', 'on', *experts, '-ngl', gpu_layers,
             '-c', str(context), '-np', '1', '-b', '256', '-ub', '128', '-t', '6', '-tb', '6',
             '-fa', 'auto', '--reasoning', 'off', '--host', '127.0.0.1', '--port', str(port),
             '--alias', model]

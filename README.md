@@ -45,11 +45,17 @@ The [launcher](workbench/server.py) applies these llama.cpp settings.
 
 The 4K initial setup truncated a long code response. The current 16K default was checked with a four-turn Rust task that reached 6,202 input tokens. Override it with `--context 8192` when a smaller window is sufficient. If another GPU workload needs room, `--gpu-layers 26` limits GPU placement. [llama.cpp server options](https://github.com/ggml-org/llama.cpp/blob/b13024/tools/server/README.md)
 
+On the reference machine, a warmed Streambrew patch request took **18.63 s**, down from 21.42 s, with the first 34 layers' experts left on the CPU. This single-server configuration left 805 MiB of VRAM free at the lowest sampled point. Use a higher CPU layer count when you need more GPU memory for other applications. [Single-server comparison](docs/results.md#single-server-expert-placement)
+
+```sh
+python3 -m workbench serve --gpu-layers all --cpu-expert-layers 34
+```
+
 ```sh
 python3 -m workbench context-check
 ```
 
-The check verifies that the final answer recalls an identifier from the first turn after the conversation grows past 4,096 input tokens. For faster local runs, see the [expert placement estimates and tuning order](docs/results.md#where-to-tune-next).
+The check verifies that the final answer recalls an identifier from the first turn after the conversation grows past 4,096 input tokens. See the [tuning notes](docs/results.md#where-to-tune-next) for other settings to compare.
 
 ## Evaluate a coding task
 
