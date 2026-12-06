@@ -12,7 +12,7 @@ Run **Qwen4-35B-A3B Q4_K_M** locally with `llama.cpp` on a consumer NVIDIA GPU, 
 | **Runtime** | Pinned `llama.cpp` `b13024` (Ubuntu x64, CUDA 12.8), served with a local chat UI and OpenAI-compatible API |
 | **Reference GPU** | NVIDIA GeForce RTX 3060 Ti (8 GiB VRAM) on Ubuntu 24.04.5 LTS (WSL2) |
 | **Default context** | 16,384 tokens, 1 slot, MoE experts kept in host RAM (`--cpu-moe`) |
-| **Measured patch speed** | **18.63 s** median (29.90 tok/s decode, 805 MiB free VRAM) with `--cpu-expert-layers 34`, down from 21.42 s |
+| **Measured patch speed** | **13.28 s** median and 37.37 tok/s decode with a 512-token batch and MTP, down from 19.16 s in the follow-up comparison |
 | **Full findings** | [Measured results and tradeoffs](docs/results.md) |
 
 ## How it works
@@ -81,6 +81,8 @@ This four-turn Rust check grows past 4,096 input tokens (6,202 input tokens on t
 
 On an 8 GiB GPU, keeping all MoE experts on the CPU leaves generous VRAM headroom. Moving the experts of later layers onto the GPU speeds up both prompt processing and decoding at the cost of VRAM.
 
+The chart shows the initial comparison with the default batch and MTP off.
+
 ![Single-server expert placement on RTX 3060 Ti](docs/assets/expert-placement.svg)
 
 ### Choose a launch command
@@ -91,9 +93,17 @@ Pick a preset based on how much GPU memory you want to keep free for other appli
 | --- | --- | ---: | ---: | ---: |
 | **Safe default** (all experts on CPU) | `python3 -m workbench serve` | 21.42 s | 26.42 tok/s | 3,406 MiB |
 | **Shared GPU** (balanced) | `python3 -m workbench serve --gpu-layers all --cpu-expert-layers 36` | 19.81 s (-7.5%) | 28.18 tok/s | 1,676 MiB |
-| **Dedicated GPU** (fastest single server) | `python3 -m workbench serve --gpu-layers all --cpu-expert-layers 34` | **18.63 s (-13%)** | **29.90 tok/s** | 805 MiB |
+| **Dedicated GPU** | `python3 -m workbench serve --gpu-layers all --cpu-expert-layers 34 --batch-size 512 --microbatch-size 256` | 14.58 s | 30.16 tok/s | 628 MiB |
 
-If you need a smaller context window or more room for another GPU workload, pass `--context 8192` or `--gpu-layers 26`. See the [single-server comparison](docs/results.md#single-server-expert-placement) and [tuning notes](docs/results.md#where-to-tune-next) for VRAM estimates and next experiments.
+For the fastest measured profile, download the optional 1.09 GB MTP draft and start the server with the larger batch. The draft proposes up to three tokens for the main model to verify. Keeping the first 36 layers' experts on the CPU makes room for the draft. This profile delivered **13.28 s** median latency at **37.37 tok/s** decode with a minimum of **746 MiB** free VRAM during the run.
+
+```sh
+python3 -m workbench setup --mtp
+python3 -m workbench serve --gpu-layers all --cpu-expert-layers 36 \
+  --batch-size 512 --microbatch-size 256 --mtp
+```
+
+If you need a smaller context window or more room for another GPU workload, pass `--context 8192` or `--gpu-layers 26`. See the [expert placement comparison](docs/results.md#single-server-expert-placement) and the [batching and MTP comparison](docs/results.md#prompt-batching-and-multi-token-prediction) for measurement conditions.
 
 ### Default llama.cpp settings
 

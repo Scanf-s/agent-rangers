@@ -26,6 +26,29 @@ Both prior server instances were stopped. The GPU had 6,863 MiB free before load
 
 The 34-layer setting cut response time by 13% for this request. The 36-layer setting cut it by 7.5% and left 871 MiB more GPU memory free. These figures describe warmed runs for one prompt on this machine.
 
+## Prompt batching and multi-token prediction
+
+The follow-up used the same request, single 16K slot, and warm-up protocol. The server used `--cache-ram 512 --ctx-checkpoints 2`. Prompt caching and reasoning were disabled for each timed request. Every run produced the same 240-token patch as the expert-placement comparison. MTP used a Q4_0 draft model on the GPU, up to three draft tokens, and a draft microbatch of 128 tokens. It kept the first 36 layers' experts on the CPU to make room for the draft buffers. [Pinned draft model](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/blob/d41263c/mtp-Qwen4-35B-A3B-Q4_0.gguf)
+
+| Expert layers on CPU | Batch / microbatch | MTP | First token, median | Prefill, median | Decode, median | Total, median | Minimum free VRAM |
+| ---: | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 34 | 256 / 128 | Off | 11.01 s | 134.68 tok/s | 29.90 tok/s | 19.16 s | 569 MiB |
+| 34 | 512 / 256 | Off | 6.80 s | 218.02 tok/s | 30.16 tok/s | 14.58 s | 628 MiB |
+| 36 | 256 / 128 | On | 11.45 s | 129.47 tok/s | 37.63 tok/s | 17.80 s | 600 MiB |
+| 36 | 512 / 256 | On | 6.85 s | 216.38 tok/s | 37.37 tok/s | 13.28 s | 746 MiB |
+
+Doubling the batch and microbatch cut time to first token by 38% and total latency by 24% at the same expert placement. The combined profile cut total latency by 31% from the follow-up baseline and accepted 160 of 237 draft tokens (68%) in each timed run. Each run of the combined profile produced the patch that passed all three CTests. The first three configurations had 6,683 MiB free before the series began. The combined profile was measured in a second series with 6,422 MiB free before launch. Minimum free VRAM includes other host GPU usage, which varied during sampling.
+
+On the combined profile, the same 6,104-token Rust follow-up correctly recalled the initial tracking ID in both runs. The request with `cache_prompt=true` reused 4,076 tokens and took 7.21 s. With caching disabled, the server processed all 6,104 input tokens and took 22.72 s. This was one paired check on an unchanged conversation prefix.
+
+To reproduce the combined server settings with the workbench launcher, set the cache limits through llama.cpp's environment variables.
+
+```sh
+LLAMA_ARG_CACHE_RAM=512 LLAMA_ARG_CTX_CHECKPOINTS=2 \
+  python3 -m workbench serve --gpu-layers all --cpu-expert-layers 36 \
+  --batch-size 512 --microbatch-size 256 --mtp
+```
+
 ## Where to tune next
 
 1. **Use one server for steady-state comparisons.** The original 8080 instance and temporary 8081 context-check instance left 818 MiB free on the GPU when sampled together. Use one server and one slot when comparing request latency.
@@ -40,7 +63,7 @@ The 34-layer setting cut response time by 13% for this request. The 36-layer set
    | `--n-cpu-moe 32` | 6,668 MiB | 3,456 MiB |
 
 3. **Match generation effort to the task.** For a small patch, supply the target file and acceptance test, request the change only, and feed compiler failures back in a short follow-up. Compare reasoning settings using time to a passing test and the number of generated tokens. For long chats, preserving the unchanged prompt prefix allows the server to reuse its cache on follow-up turns.
-4. **Tune prefill and speculation separately.** Compare `-b 512 -ub 256` with the baseline for longer prompts, then try MTP with the matching draft sidecar if VRAM permits. The published MTP speedup was measured on an Apple M5. Decode speed and draft acceptance still need to be measured on the RTX 3060 Ti. [Qwen4 launch notes](https://huggingface.co/blog/qwen4#llama-cpp)
+4. **Tune the batch for your prompt size.** The [follow-up comparison](#prompt-batching-and-multi-token-prediction) measures prompt batching and optional MTP on the 3060 Ti. When changing either setting, recheck VRAM and latency at the longest prompt you expect to use.
 
 If warm requests still show sustained swap-in or swap-out in `vmstat 1`, compare the single-server run with more WSL memory. The host has 48 GB and WSL2 currently sees about 23 GiB. Additional guest memory can keep more mapped weights resident when there is paging pressure.
 

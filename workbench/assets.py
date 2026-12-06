@@ -45,6 +45,10 @@ SHARDS = (
     model_shard(3, 4_897_230_240, '70d8ede707bb6c36bdd91c3d728b76378e61a991177cdcc7b65bee70dde5f5e7'),
 )
 
+MTP_FILE = 'mtp-Qwen4-35B-A3B-Q4_0.gguf'
+MTP_DRAFT = Download(f'models/{MTP_FILE}', f'{MODEL_URL}/{MTP_FILE}',
+                     1_087_188_640, '65db70f620a446b38b027c5e74ae6414b4a082b0fb357fc2d92cdd245f1256e5')
+
 
 def verify_file(path: Path, download: Download) -> None:
     if path.stat().st_size != download.size:
@@ -91,9 +95,11 @@ def extract_runtime(archive: Path, runtime_root: Path, directory: str, entry: st
         extracted.rename(destination)
 
 
-def setup(root: Path) -> None:
+def setup(root: Path, *, mtp: bool = False) -> None:
     runtime_archive, cuda_archive = (download_file(root, item) for item in ARCHIVES)
     extract_runtime(runtime_archive, root / 'runtime', RUNTIME_DIR, 'llama-server')
     extract_runtime(cuda_archive, root / 'runtime', CUDA_DIR, 'libcudart.so.12')
     for shard in SHARDS:
         download_file(root, shard)
+    if mtp:
+        download_file(root, MTP_DRAFT)
