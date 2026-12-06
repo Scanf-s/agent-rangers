@@ -29,6 +29,63 @@ class LocalServer:
             result = json.load(response)
         return {'seconds': round(time.monotonic() - start, 3), 'response': result}
 
+    def chat_stream(self, messages: list[dict], max_tokens: int, **options) -> dict:
+        payload = {
+            'model': self.model,
+            'messages': messages,
+            'max_tokens': max_tokens,
+            'temperature': 0,
+            'seed': 42,
+            'stream': True,
+            'stream_options': {'include_usage': True},
+            **options,
+        }
+        request = Request(self.url + '/v1/chat/completions', json.dumps(payload).encode(),
+                          {'Content-Type': 'application/json'})
+        start = time.monotonic()
+        ttft: float | None = None
+        chunks: list[str] = []
+        usage: dict = {}
+        timings: dict = {}
+        finish_reason: str | None = None
+
+        with self.opener.open(request, timeout=180) as response:
+            for raw_line in response:
+                line = raw_line.decode('utf-8', errors='replace').strip()
+                if not line.startswith('data:'):
+                    continue
+                data = line[5:].strip()
+                if data == '[DONE]':
+                    break
+                event = json.loads(data)
+                if 'usage' in event and event['usage']:
+                    usage = event['usage']
+                if 'timings' in event and event['timings']:
+                    timings = event['timings']
+                choices = event.get('choices') or []
+                if not choices:
+                    continue
+                choice = choices[0]
+                if choice.get('finish_reason'):
+                    finish_reason = choice['finish_reason']
+                delta = choice.get('delta') or {}
+                token_text = delta.get('content') or delta.get('reasoning_content') or ''
+                if token_text or delta.get('tool_calls'):
+                    if ttft is None:
+                        ttft = time.monotonic() - start
+                    if token_text:
+                        chunks.append(token_text)
+
+        total = time.monotonic() - start
+        return {
+            'seconds': round(total, 3),
+            'ttft_seconds': round(ttft if ttft is not None else total, 3),
+            'content': ''.join(chunks),
+            'usage': usage,
+            'timings': timings,
+            'finish_reason': finish_reason,
+        }
+
 
 def launch(root: Path, context: int, port: int, gpu_layers: str, model: str, *,
            cpu_expert_layers: int | None = None, batch_size: int = 256,
@@ -57,8 +114,9 @@ def launch(root: Path, context: int, port: int, gpu_layers: str, model: str, *,
         libraries.append(existing)
 
     experts = ['--cpu-moe'] if cpu_expert_layers is None else ['--n-cpu-moe', str(cpu_expert_layers)]
+    # Keep Qwen4's native chat template active for tool calls.
     args = [str(executable), '-m', str(root / 'models' / MODEL_FILE),
-            '--load-mode', 'mmap', '--lazy-mode', 'on', *experts, '-ngl', gpu_layers,
+            '--jinja', '--load-mode', 'mmap', '--lazy-mode', 'on', *experts, '-ngl', gpu_layers,
             '-c', str(context), '-np', '1', '-b', str(batch_size), '-ub', str(microbatch_size),
             '-t', '6', '-tb', '6',
             '-fa', 'auto', '--reasoning', 'off', '--host', '127.0.0.1', '--port', str(port),

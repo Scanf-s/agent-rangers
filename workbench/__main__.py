@@ -1,8 +1,10 @@
 import argparse
+import json
 from pathlib import Path
 import subprocess
 
 from .assets import setup
+from .bench import format_report, run_benchmark
 from .context_check import context_check
 from .server import LocalServer, launch
 
@@ -31,7 +33,16 @@ def main() -> None:
     serve.add_argument('--mtp', action='store_true', help='Enable Qwen4 multi-token prediction')
 
     check = commands.add_parser('context-check', help='Run a four-turn recall check')
-    for command in (serve, check):
+    bench = commands.add_parser('bench', help='Measure tok/s, TTFT, VRAM, and tool calling')
+    bench.add_argument('--runs', type=int, default=3, help='Number of timed runs (default: 3)')
+    bench.add_argument('--warmup', type=int, default=1, help='Number of warmup runs (default: 1)')
+    bench.add_argument('--max-tokens', type=int, default=256, help='Max tokens per run (default: 256)')
+    bench.add_argument('--skip-tool-check', action='store_true',
+                       help='Skip the OpenAI tool-calling smoke check')
+    bench.add_argument('--json', action='store_true', dest='as_json',
+                       help='Print raw JSON metrics instead of a formatted table')
+
+    for command in (serve, check, bench):
         command.add_argument('--port', type=int, default=8080)
         command.add_argument('--model', default='qwen4')
     args = parser.parse_args()
@@ -43,6 +54,15 @@ def main() -> None:
             launch(args.assets.resolve(), args.context, args.port, args.gpu_layers, args.model,
                    cpu_expert_layers=args.cpu_expert_layers, batch_size=args.batch_size,
                    microbatch_size=args.microbatch_size, mtp=args.mtp)
+        elif args.command == 'bench':
+            report = run_benchmark(
+                LocalServer(args.port, args.model),
+                runs=args.runs,
+                warmup=args.warmup,
+                max_tokens=args.max_tokens,
+                skip_tool_check=args.skip_tool_check,
+            )
+            print(json.dumps(report, indent=2) if args.as_json else format_report(report))
         else:
             context_check(LocalServer(args.port, args.model))
     except (OSError, ValueError, subprocess.CalledProcessError) as error:

@@ -1,0 +1,31 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "model": "local-llama/qwen4",
+  "default_agent": "coder",
+  "compaction": {
+    "reserved": 4096,
+    "preserve_recent_tokens": 4096
+  },
+  "permission": {
+    "skill": "deny"
+  },
+  "provider": {
+    "local-llama": {
+      "npm": "@ai-sdk/openai-compatible",
+      "name": "Local llama.cpp (Qwen4)",
+      "options": {
+        "baseURL": "http://127.0.0.1:8080/v1",
+        "apiKey": "local"
+      },
+      "models": {
+        "qwen4": {
+          "name": "Qwen4-35B-A3B Q4_K_M (Local)",
+          "limit": {
+            "context": 16384,
+            "output": 4096
+          }
+        }
+      }
+    }
+  }
+}
