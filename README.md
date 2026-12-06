@@ -1,79 +1,175 @@
 # Local LLM Workbench
 
-Run **Qwen4-35B-A3B Q4_K_M** with llama.cpp on a consumer NVIDIA GPU, then measure how well it handles real development tasks.
+Run **Qwen4-35B-A3B Q4_K_M** locally with `llama.cpp` on a consumer NVIDIA GPU, then evaluate how well it handles real C++ development tasks.
 
-The workbench serves a local chat and OpenAI-compatible API. The Streambrew benchmark sends the model a concrete task, saves its answer, and lets you inspect the resulting patch before compiling and testing it in a disposable checkout. [Measured results and tradeoffs](docs/results.md)
+[Quick start](#quick-start) | [Performance and VRAM tuning](#performance-and-vram-tuning) | [Evaluate a coding task](#evaluate-a-coding-task) | [Reference machine](#reference-machine) | [Repository layout](#repository-layout)
 
-## Reference machine
+## At a glance
 
-- **GPU** — NVIDIA GeForce RTX 3060 Ti, 8 GiB VRAM
-- **CPU** — AMD Ryzen 5 5600X, 6 cores and 12 threads
-- **RAM** — 48 GB on the Windows host, about 23 GiB visible to WSL2
-- **OS** — Ubuntu 24.04.5 LTS on WSL2, x86-64
-- **Runtime** — llama.cpp `b13024`, Ubuntu x64 CUDA 12.8 build
-- **Model** — ggml-org Qwen4-35B-A3B `Q4_K_M`, GGUF revision `d41263c`, approximately 32.9 GB across three shards
+| Item | Details |
+| --- | --- |
+| **Model** | `Qwen4-35B-A3B` (`Q4_K_M`, ~32.9 GB across three GGUF shards, revision `d41263c`) |
+| **Runtime** | Pinned `llama.cpp` `b13024` (Ubuntu x64, CUDA 12.8), served with a local chat UI and OpenAI-compatible API |
+| **Reference GPU** | NVIDIA GeForce RTX 3060 Ti (8 GiB VRAM) on Ubuntu 24.04.5 LTS (WSL2) |
+| **Default context** | 16,384 tokens, 1 slot, MoE experts kept in host RAM (`--cpu-moe`) |
+| **Measured patch speed** | **18.63 s** median (29.90 tok/s decode, 805 MiB free VRAM) with `--cpu-expert-layers 34`, down from 21.42 s |
+| **Full findings** | [Measured results and tradeoffs](docs/results.md) |
 
-## Run Qwen4
+## How it works
 
-Use Linux x86-64 or WSL2 with a working NVIDIA driver, Python 3.12+, `curl`, and about 36 GB of free disk space. Run these commands from the repository root.
+The repository has two parts: a **local model server** (`workbench`) and a **review-gated coding benchmark** (`benchmarks.streambrew`).
+
+```mermaid
+flowchart LR
+    subgraph Serving["1. Local model server (workbench)"]
+        S1["setup: download and verify SHA-256"] --> S2["serve: llama-server (GPU + CPU MoE)"]
+        S2 --> S3["Chat UI (127.0.0.1:8080)"]
+        S2 --> S4["OpenAI API (/v1, model: qwen4)"]
+    end
+
+    subgraph Bench["2. Streambrew benchmark (benchmarks.streambrew)"]
+        B1["prepare: snapshot and fixture"] --> B2["ask: save JSON response"]
+        B2 --> B3["inspect: patch copy and diff"]
+        B3 --> B4{"Review diff"}
+        B4 --> B5["verify: build and CTest"]
+    end
+
+    S4 -.-> B2
+```
+
+## Quick start
+
+### Prerequisites
+
+- **OS:** Linux x86-64 or WSL2 with a working NVIDIA driver
+- **Tools:** Python 3.12+ and `curl`
+- **Disk space:** About 36 GB free (runtime archives plus three model shards)
+
+### 1. Download assets and start the server
+
+Run these commands from the repository root:
 
 ```sh
 python3 -m workbench setup
 python3 -m workbench serve
 ```
 
-Open [localhost:8080](http://127.0.0.1:8080) for the chat. API clients can use `http://127.0.0.1:8080/v1` with model ID `qwen4`.
+- **Local chat UI:** [http://127.0.0.1:8080](http://127.0.0.1:8080)
+- **OpenAI-compatible API:** `http://127.0.0.1:8080/v1` with model ID `qwen4`
 
-Setup downloads the pinned [llama.cpp CUDA 12.8 build](https://github.com/ggml-org/llama.cpp/releases/tag/b13024) and [three GGUF shards](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/tree/d41263c) into `.local/assets`. It resumes partial downloads and checks SHA-256 digests before promoting them to their final paths. To reuse an existing installation, give `serve` the directory containing `runtime/` and `models/` with the same layout.
+`setup` downloads the pinned [llama.cpp CUDA 12.8 build](https://github.com/ggml-org/llama.cpp/releases/tag/b13024) and [three GGUF shards](https://huggingface.co/ggml-org/Qwen4-35B-A3B-GGUF/tree/d41263c) into `.local/assets`. It resumes partial downloads and verifies SHA-256 digests before moving files into place.
+
+### 2. Reuse existing assets or change the port (optional)
+
+If you already downloaded the files elsewhere, point `serve` to a directory that contains `runtime/` and `models/` in the same layout:
 
 ```sh
 python3 -m workbench serve --assets /path/to/existing/assets --port 8081
 ```
 
-### Qwen4 launch settings
+### 3. Verify long-context recall (optional)
 
-The [launcher](workbench/server.py) applies these llama.cpp settings.
-
-| Setting | Default | Purpose |
-| --- | --- | --- |
-| Context and concurrency | `-c 16384 -np 1` | One chat slot with 16,384 tokens shared by conversation history, input, and generation. |
-| CPU/GPU placement | `--cpu-moe -ngl auto` | Keep MoE experts in host memory and let llama.cpp place other layers on the GPU. |
-| Model loading | `--load-mode mmap --lazy-mode on` | Memory-map the files and read rows of the large per-layer embedding table on demand. |
-| CPU threads | `-t 6 -tb 6` | Use six CPU threads for generation and prompt processing. |
-| Prompt batching | `-b 256 -ub 128 -fa auto` | Use batches of up to 256 tokens, microbatches of up to 128, and automatic Flash Attention selection. |
-| Reasoning | `--reasoning off` | Start with the short-response mode used in the coding benchmark. A chat client can request reasoning for an individual task. |
-
-The 4K initial setup truncated a long code response. The current 16K default was checked with a four-turn Rust task that reached 6,202 input tokens. Override it with `--context 8192` when a smaller window is sufficient. If another GPU workload needs room, `--gpu-layers 26` limits GPU placement. [llama.cpp server options](https://github.com/ggml-org/llama.cpp/blob/b13024/tools/server/README.md)
-
-On the reference machine, a warmed Streambrew patch request took **18.63 s**, down from 21.42 s, with the first 34 layers' experts left on the CPU. This single-server configuration left 805 MiB of VRAM free at the lowest sampled point. Use a higher CPU layer count when you need more GPU memory for other applications. [Single-server comparison](docs/results.md#single-server-expert-placement)
-
-```sh
-python3 -m workbench serve --gpu-layers all --cpu-expert-layers 34
-```
+While the server is running, verify that the 16K context window keeps earlier instructions intact:
 
 ```sh
 python3 -m workbench context-check
 ```
 
-The check verifies that the final answer recalls an identifier from the first turn after the conversation grows past 4,096 input tokens. See the [tuning notes](docs/results.md#where-to-tune-next) for other settings to compare.
+This four-turn Rust check grows past 4,096 input tokens (6,202 input tokens on the reference run) and confirms that the final response recalls an identifier from the first turn.
+
+## Performance and VRAM tuning
+
+On an 8 GiB GPU, keeping all MoE experts on the CPU leaves generous VRAM headroom. Moving the experts of later layers onto the GPU speeds up both prompt processing and decoding at the cost of VRAM.
+
+![Single-server expert placement on RTX 3060 Ti](docs/assets/expert-placement.svg)
+
+### Choose a launch command
+
+Pick a preset based on how much GPU memory you want to keep free for other applications. Measured figures come from a warmed Streambrew `validation-fix` request (1,482 input tokens, 240 output tokens) on the reference RTX 3060 Ti.
+
+| Goal | Command | Median latency | Decode speed | Min free VRAM |
+| --- | --- | ---: | ---: | ---: |
+| **Safe default** (all experts on CPU) | `python3 -m workbench serve` | 21.42 s | 26.42 tok/s | 3,406 MiB |
+| **Shared GPU** (balanced) | `python3 -m workbench serve --gpu-layers all --cpu-expert-layers 36` | 19.81 s (-7.5%) | 28.18 tok/s | 1,676 MiB |
+| **Dedicated GPU** (fastest single server) | `python3 -m workbench serve --gpu-layers all --cpu-expert-layers 34` | **18.63 s (-13%)** | **29.90 tok/s** | 805 MiB |
+
+If you need a smaller context window or more room for another GPU workload, pass `--context 8192` or `--gpu-layers 26`. See the [single-server comparison](docs/results.md#single-server-expert-placement) and [tuning notes](docs/results.md#where-to-tune-next) for VRAM estimates and next experiments.
+
+### Default llama.cpp settings
+
+The [launcher](workbench/server.py) starts `llama-server` with these defaults. For full flag descriptions, see the [llama.cpp server options](https://github.com/ggml-org/llama.cpp/blob/b13024/tools/server/README.md).
+
+| Area | Default flags | Purpose |
+| --- | --- | --- |
+| **Context and slots** | `-c 16384 -np 1` | One chat slot with 16,384 tokens shared by history, input, and output. (The earlier 4K setup truncated a long code answer.) |
+| **CPU/GPU placement** | `--cpu-moe -ngl auto` | Keep MoE experts in host memory and let `llama.cpp` place other layers on the GPU. |
+| **Model loading** | `--load-mode mmap --lazy-mode on` | Memory-map the GGUF shards and read rows of the large per-layer embedding table on demand. |
+| **CPU threads** | `-t 6 -tb 6` | Use six CPU threads for generation and prompt processing. |
+| **Prompt batching** | `-b 256 -ub 128 -fa auto` | Use batches up to 256 tokens, microbatches up to 128, and automatic Flash Attention selection. |
+| **Reasoning** | `--reasoning off` | Start in the short-response mode used in the coding benchmark. Clients can request reasoning per task. |
 
 ## Evaluate a coding task
 
-The benchmark uses a local Streambrew checkout at commit `ef8896f`. Its build needs Git, CMake, a C++17 compiler, pkg-config, GStreamer development packages and runtime plugins, and FFmpeg with `libx264`. Keep the Qwen4 server running while requesting answers.
+The Streambrew benchmark isolates every step so you can inspect the exact diff before compiling or executing any model-generated code.
+
+```mermaid
+flowchart LR
+    P["1. prepare: snapshot and seeded bug"] --> A["2. ask: query local Qwen4"]
+    A --> I["3. inspect: patch copy and print diff"]
+    I --> R{"Human diff review"}
+    R -->|Approved| V["4. verify: build and run CTests"]
+    R -->|Retry with feedback| A
+```
+
+### Benchmark prerequisites
+
+- Keep the local Qwen4 server running (`python3 -m workbench serve`).
+- Have a local Streambrew checkout at commit `ef8896f`.
+- Install Git, CMake, a C++17 compiler, `pkg-config`, GStreamer development packages and runtime plugins, and FFmpeg with `libx264`.
+
+### Run the first task (`validation-fix`)
 
 ```sh
+# 1. Export a clean snapshot, build baseline tests, and verify the seeded failure
 python3 -m benchmarks.streambrew prepare --repo /path/to/streambrew
+
 run_dir=.local/streambrew
+
+# 2. Request a patch from the local model (does not modify any source files)
 python3 -m benchmarks.streambrew ask validation-fix > "$run_dir/validation-fix.json"
+
+# 3. Apply edits only to permitted files in a disposable copy and print the diff
 python3 -m benchmarks.streambrew inspect validation-fix "$run_dir/validation-fix.json" \
   --candidate "$run_dir/candidates/validation-fix"
+
+# 4. After reviewing the diff, build the candidate and run the CTest suite
 python3 -m benchmarks.streambrew verify validation-fix \
   --candidate "$run_dir/candidates/validation-fix"
 ```
 
-`prepare` exports the Git snapshot, creates the video fixture, checks the original tests, and reproduces a seeded lifecycle failure. `ask` only records the local model response. `inspect` applies edits to the explicitly permitted files in a new copy and prints a diff. Review that diff before `verify` compiles and runs the candidate.
+### What each stage does
 
-For a fresh run, place `--work /path/to/new-run` before the benchmark subcommand. Use `ask --help` for the available cases and [the benchmark guide](docs/benchmark.md) for retries, split CLI work, and the EOS regression.
+| Command | Action | Outputs in `.local/streambrew/` |
+| --- | --- | --- |
+| `prepare` | Exports commit `ef8896f`, creates the video fixture, verifies baseline tests, and reproduces a seeded lifecycle failure. | `base/`, `validation-regression/`, `jobs/*.json`, `prepare.log` |
+| `ask` | Calls the local server and prints the recorded JSON response (no files are patched). | Saved JSON response (for example `validation-fix.json`) |
+| `inspect` | Copies the snapshot, applies edits only to explicitly allowed files, and prints the diff for review. | `candidates/<name>/` |
+| `verify` | Compiles the inspected candidate and runs deterministic CTest checks. | `candidates/<name>-checks/verify.log` |
+
+- **Start a separate run:** Place `--work /path/to/new-run` before the benchmark subcommand.
+- **List available cases:** Run `python3 -m benchmarks.streambrew ask --help`.
+- **Retries, split CLI work, and EOS review checks:** See [the benchmark guide](docs/benchmark.md) and [measured results](docs/results.md).
+
+## Reference machine
+
+| Component | Specification |
+| --- | --- |
+| **GPU** | NVIDIA GeForce RTX 3060 Ti, 8 GiB VRAM |
+| **CPU** | AMD Ryzen 5 5600X, 6 cores and 12 threads |
+| **RAM** | 48 GB on the Windows host, about 23 GiB visible to WSL2 |
+| **OS** | Ubuntu 24.04.5 LTS on WSL2, x86-64 |
+| **Runtime** | `llama.cpp` `b13024`, Ubuntu x64 CUDA 12.8 build |
+| **Model** | `ggml-org` Qwen4-35B-A3B `Q4_K_M`, GGUF revision `d41263c` (~32.9 GB across three shards) |
 
 ## Repository layout
 
@@ -81,5 +177,5 @@ For a fresh run, place `--work /path/to/new-run` before the benchmark subcommand
 | --- | --- |
 | [`workbench/`](workbench/) | Download verification, server launch, localhost client, and context check |
 | [`benchmarks/streambrew/`](benchmarks/streambrew/) | Snapshot preparation, prompts, patch inspection, and deterministic checks |
-| [`docs/`](docs/) | Benchmark usage and measured results |
-| `.local/` | Ignored model weights, runtimes, snapshots, patches, logs, and build outputs |
+| [`docs/`](docs/) | Benchmark usage, measured results, and visualization assets |
+| `.local/` | Git-ignored model weights, runtimes, snapshots, patches, logs, and build outputs |
