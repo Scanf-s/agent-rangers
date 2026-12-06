@@ -2,42 +2,109 @@
 
 import json
 from pathlib import Path
-from subprocess import CompletedProcess
+from subprocess import CalledProcessError, CompletedProcess, TimeoutExpired
 from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
 from workbench.opencode import (
     MANAGED_AGENTS,
+    STATE_FILE,
     format_install_summary,
     install_opencode,
     launch_red_lead,
     uninstall_opencode,
 )
 
+EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max']
+
+
+def model_list(*models: str, variants: list[str] = EFFORTS, **overrides: dict) -> str:
+    """Build `opencode api model.list` output. `overrides` maps a model to extra fields."""
+    data = []
+    for ref in models:
+        provider_id, model_id = ref.split('/', 1)
+        entry = {'id': model_id, 'providerID': provider_id, 'enabled': True,
+                 'variants': [{'id': name} for name in variants]}
+        entry.update(overrides.get(ref, {}))
+        data.append(entry)
+    return json.dumps({'location': {'directory': '/'}, 'data': data})
+
 
 class RedLeadTests(unittest.TestCase):
-    def test_uses_claude_or_the_newest_available_sol(self) -> None:
-        primary = 'anthropic/claude-opus-5-5'
+    def _launch(self, catalog: str, *, dry_run: bool = False, session=None):
+        if session is None:
+            session = CompletedProcess([], 0, stdout='{"data": {"id": "ses_db4b5585dffe1HW7EdB4xBaw6p"}}')
+        elif isinstance(session, str):
+            session = CompletedProcess([], 0, stdout=session)
+        responses = [CompletedProcess([], 0, stdout=catalog), session]
+        with TemporaryDirectory() as directory:
+            project = Path(directory).resolve()
+            with (patch('workbench.opencode.shutil.which', return_value='/usr/bin/opencode'),
+                  patch('workbench.opencode.subprocess.run', side_effect=responses) as run,
+                  patch('workbench.opencode.os.execv') as launch,
+                  patch('builtins.print')):
+                launch_red_lead(project, dry_run=dry_run)
+        return project, run, launch
+
+    def test_prefers_claude_then_the_newest_available_sol(self) -> None:
+        claude_agent = 'claude-agent/opus'
+        anthropic = 'anthropic/claude-opus-5-5'
         preferred = 'openai/gpt-6.2-sol'
         compatible = 'openai/gpt-6.1-sol'
         for catalog, selected in (
-            ((compatible, preferred, primary), primary),
-            ((compatible, preferred), preferred),
-            ((compatible, 'local-llama/qwen4'), compatible),
+            (model_list(compatible, preferred, anthropic, claude_agent), claude_agent),
+            (model_list(compatible, preferred, anthropic), anthropic),
+            (model_list(compatible, preferred), preferred),
+            (model_list(compatible, 'local-llama/qwen4'), compatible),
+            # A preferred model without the xhigh variant or a disabled model is skipped.
+            (model_list(claude_agent, preferred, **{claude_agent: {'variants': [{'id': 'high'}]}}), preferred),
+            (model_list(claude_agent, compatible, **{claude_agent: {'enabled': False}}), compatible),
         ):
-            with self.subTest(selected=selected), TemporaryDirectory() as directory:
-                project = Path(directory)
-                listing = CompletedProcess([], 0, stdout='\n'.join(catalog))
-                with (patch('workbench.opencode.shutil.which', return_value='/usr/bin/opencode'),
-                      patch('workbench.opencode.subprocess.run', return_value=listing) as models,
-                      patch('workbench.opencode.os.execv') as launch,
-                      patch('builtins.print')):
-                    launch_red_lead(project)
-                self.assertEqual(models.call_args.kwargs['cwd'], project)
-                launch.assert_called_once_with('/usr/bin/opencode', [
-                    '/usr/bin/opencode', '--agent', 'red-lead', '--model', selected, str(project),
+            with self.subTest(selected=selected):
+                project, run, launch = self._launch(catalog)
+                models_call, create_call = run.call_args_list
+                self.assertEqual(models_call.args[0], [
+                    '/usr/bin/opencode', 'api', 'model.list', '--param', f'location[directory]={project}',
                 ])
+                self.assertEqual(models_call.kwargs['cwd'], project)
+
+                command = create_call.args[0]
+                self.assertEqual(command[:4], ['/usr/bin/opencode', 'api', 'session.create', '--data'])
+                provider_id, model_id = selected.split('/', 1)
+                self.assertEqual(json.loads(command[4]), {
+                    'agent': 'red-lead',
+                    'model': {'providerID': provider_id, 'id': model_id, 'variant': 'xhigh'},
+                    'location': {'directory': str(project)},
+                })
+                launch.assert_called_once_with('/usr/bin/opencode', [
+                    '/usr/bin/opencode', '--session', 'ses_db4b5585dffe1HW7EdB4xBaw6p', str(project),
+                ])
+
+    def test_dry_run_does_not_create_a_session(self) -> None:
+        _, run, launch = self._launch(model_list('claude-agent/opus'), dry_run=True)
+        self.assertEqual(run.call_count, 1)
+        launch.assert_not_called()
+
+    def test_reports_missing_models_and_bad_model_lists(self) -> None:
+        for catalog in (model_list('local-llama/qwen4'), model_list('claude-agent/opus', variants=['high'])):
+            with self.subTest(catalog=catalog), self.assertRaisesRegex(ValueError, 'No Red model is available'):
+                self._launch(catalog)
+        for catalog in ('HTTP 404 Not Found', '{"data": {}}'):
+            with self.subTest(catalog=catalog), self.assertRaisesRegex(ValueError, 'model.list'):
+                self._launch(catalog)
+
+    def test_reports_bad_session_responses_and_command_failures(self) -> None:
+        for session in ('HTTP 404 Not Found', '{"data": {}}', '{"data": []}', '{"data": {"id": ""}}',
+                        '{"data": {"id": "   "}}', '{"data": {"id": "not-a-session"}}'):
+            with self.subTest(session=session), self.assertRaisesRegex(ValueError, 'session.create'):
+                self._launch(model_list('claude-agent/opus'), session=session)
+        for error, message in (
+            (CalledProcessError(1, 'opencode', output='', stderr='Agent not found'), 'Agent not found'),
+            (TimeoutExpired('opencode', 30), 'within 30 seconds'),
+        ):
+            with self.subTest(message=message), self.assertRaisesRegex(ValueError, message):
+                self._launch(model_list('claude-agent/opus'), session=error)
 
 
 class InstallOpenCodeTests(unittest.TestCase):
@@ -53,6 +120,8 @@ class InstallOpenCodeTests(unittest.TestCase):
             config = json.loads((target / 'opencode.json').read_text(encoding='utf-8'))
             self.assertEqual(config['model'], 'local-llama/qwen4')
             self.assertEqual(config['default_agent'], 'yellow-coder')
+            self.assertNotIn('agent', config)
+            self.assertEqual(result['hidden_builtins'], [])
             provider = config['provider']['local-llama']
             self.assertEqual(provider['options']['baseURL'], 'http://127.0.0.1:8081/v1')
             self.assertEqual(provider['models']['qwen4']['limit']['context'], 8192)
@@ -91,6 +160,7 @@ class InstallOpenCodeTests(unittest.TestCase):
             self.assertIn('openai', merged['provider'])
             self.assertIn('local-llama', merged['provider'])
             self.assertEqual(merged['default_agent'], 'my-existing-agent')
+            self.assertNotIn('agent', merged)
             self.assertEqual(custom_agent.read_text(encoding='utf-8'), 'custom agent')
 
             # Switching back to local removes the 7 extra Ranger links, keeping custom_agent.
@@ -130,6 +200,59 @@ class InstallOpenCodeTests(unittest.TestCase):
             updated = json.loads(config.read_text(encoding='utf-8'))
             self.assertNotIn('local-llama', updated['provider'])
             self.assertIn('custom', updated['provider'])
+
+    def test_hybrid_default_hides_builtins_until_local_or_uninstall(self) -> None:
+        with TemporaryDirectory() as tmp:
+            target = Path(tmp) / 'opencode'
+            target.mkdir(parents=True)
+            config_path = target / 'opencode.json'
+            config_path.write_text(json.dumps({
+                'model': 'local-llama/qwen4',
+                'agent': {'build': {'permission': {'bash': 'ask'}}},
+            }), encoding='utf-8')
+
+            result = install_opencode(mode='hybrid', target=target, set_default=True)
+            self.assertEqual(result['hidden_builtins'], ['build', 'plan'])
+            self.assertIn('Hidden built-in agents: build, plan', format_install_summary(result))
+            config = json.loads(config_path.read_text(encoding='utf-8'))
+            self.assertEqual(config['default_agent'], 'red-lead')
+            self.assertNotIn('model', config)
+            self.assertEqual(config['agent'], {
+                'build': {'permission': {'bash': 'ask'}, 'hidden': True},
+                'plan': {'hidden': True},
+            })
+
+            install_opencode(mode='local', target=target, set_default=True)
+            config = json.loads(config_path.read_text(encoding='utf-8'))
+            self.assertEqual(config['model'], 'local-llama/qwen4')
+            self.assertEqual(config['agent'], {'build': {'permission': {'bash': 'ask'}}})
+
+            uninstall_opencode(target=target)
+            config = json.loads(config_path.read_text(encoding='utf-8'))
+            self.assertNotIn('model', config)
+            self.assertNotIn('default_agent', config)
+
+            install_opencode(mode='hybrid', target=target, set_default=True)
+            uninstall_opencode(target=target)
+            config = json.loads(config_path.read_text(encoding='utf-8'))
+            self.assertNotIn('default_agent', config)
+            self.assertEqual(config['agent'], {'build': {'permission': {'bash': 'ask'}}})
+
+    def test_hybrid_default_uses_existing_v2_agents_map(self) -> None:
+        with TemporaryDirectory() as tmp:
+            target = Path(tmp) / 'opencode'
+            target.mkdir(parents=True)
+            config_path = target / 'opencode.json'
+            config_path.write_text(json.dumps({'agents': {'plan': {'hidden': False}}}), encoding='utf-8')
+
+            install_opencode(mode='hybrid', target=target, set_default=True)
+            config = json.loads(config_path.read_text(encoding='utf-8'))
+            self.assertNotIn('agent', config)
+            self.assertEqual(config['agents'], {'plan': {'hidden': True}, 'build': {'hidden': True}})
+
+            config_path.write_text(json.dumps({'agent': {'build': 'hide'}}), encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'agent.build'):
+                install_opencode(mode='hybrid', target=target, set_default=True)
 
     def test_dry_run_makes_no_changes(self) -> None:
         with TemporaryDirectory() as tmp:

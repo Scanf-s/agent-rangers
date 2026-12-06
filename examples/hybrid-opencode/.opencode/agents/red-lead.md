@@ -1,9 +1,11 @@
 ---
 description: "[Red / Leader & Orchestrator] Decomposes tasks and routes work across cloud, Gemini, and local Qwen4 Rangers"
 mode: primary
-# Primary target: Claude 5.5 Opus (xhigh effort)
+# Primary target: Claude 5.5 Opus (xhigh effort) through OpenCode's Claude Agent integration.
+# `claude-agent/opus` follows the newest Opus model that the integration offers.
+# With an Anthropic API key instead, use `anthropic/claude-opus-5-5`.
 # The workbench red-lead launcher selects an OpenAI fallback when Claude is unavailable at startup.
-model: anthropic/claude-opus-5-5
+model: claude-agent/opus
 variant: xhigh
 ---
 

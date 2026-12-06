@@ -10,18 +10,38 @@ from tempfile import NamedTemporaryFile
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
-LOCAL_AGENTS_DIR = REPO_ROOT / '.opencode' / 'agents'
+LOCAL_AGENTS_DIR = REPO_ROOT / 'examples' / 'local-opencode' / '.opencode' / 'agents'
 HYBRID_AGENTS_DIR = REPO_ROOT / 'examples' / 'hybrid-opencode' / '.opencode' / 'agents'
 
+# Ordered by preference: Claude through the Claude Agent integration or an
+# Anthropic API key, then the newest connected OpenAI Sol model.
 RED_MODELS = (
-    'anthropic/claude-opus-5-5',
-    'openai/gpt-6.2-sol',
-    'openai/gpt-6.1-sol',
+    ('claude-agent/opus', 'xhigh'),
+    ('anthropic/claude-opus-5-5', 'xhigh'),
+    ('openai/gpt-6.2-sol', 'xhigh'),
+    ('openai/gpt-6.1-sol', 'xhigh'),
 )
+
+# Hiding the built-in primary agents leaves red-lead as the only agent in the
+# Shift+Tab cycle. Hidden agents can still be selected by ID.
+HIDDEN_BUILTINS = ('build', 'plan')
+
+# Records the `hidden` values that existed before the installer changed them,
+# so cleanup restores only what the installer owns. OpenCode ignores this file.
+STATE_FILE = '.agent-rangers.json'
+
+SESSION_ID = re.compile(r'ses_[0-9A-Za-z]+')
 
 MODE_SOURCES = {
     'local': (LOCAL_AGENTS_DIR, 'yellow-coder'),
     'hybrid': (HYBRID_AGENTS_DIR, 'red-lead'),
+}
+
+# Rangers that each mode installs with a primary-capable `mode`. A managed
+# default outside this set does not work after a mode switch.
+MODE_PRIMARY_AGENTS = {
+    'local': frozenset({'yellow-coder', 'silver-scout'}),
+    'hybrid': frozenset({'red-lead'}),
 }
 
 MANAGED_AGENTS = frozenset({
@@ -35,37 +55,95 @@ MANAGED_AGENTS = frozenset({
     'black-review.md',
     'white-final.md',
 })
+MANAGED_AGENT_IDS = frozenset(name.removesuffix('.md') for name in MANAGED_AGENTS)
 
 JSON_STRING = r'"(?:\\.|[^"\\])*"'
 JSONC_COMMENTS = re.compile(rf'{JSON_STRING}|//[^\r\n]*|/\*[\s\S]*?\*/')
 JSONC_TRAILING_COMMAS = re.compile(rf'{JSON_STRING}|,(?=\s*[}}\]])')
 
 
+def _find_opencode() -> str:
+    executable = shutil.which('opencode')
+    if executable is not None:
+        return executable
+    installed = Path.home() / '.opencode' / 'bin' / 'opencode'
+    if not installed.is_file():
+        raise ValueError('OpenCode executable not found on PATH or in ~/.opencode/bin')
+    return str(installed)
+
+
+def _run_opencode(executable: str, args: list[str], project: Path, action: str) -> str:
+    try:
+        result = subprocess.run([executable, *args], cwd=project, text=True,
+                                capture_output=True, check=True, timeout=30)
+    except subprocess.TimeoutExpired as error:
+        raise ValueError(f'OpenCode did not {action} within 30 seconds') from error
+    except subprocess.CalledProcessError as error:
+        detail = (error.stderr or error.stdout or '').strip()
+        raise ValueError(f'OpenCode could not {action}: {detail}') from error
+    return result.stdout
+
+
+def _api_data(output: str, operation: str):
+    try:
+        return json.loads(output)['data']
+    except (json.JSONDecodeError, KeyError, TypeError) as error:
+        raise ValueError(f'Unexpected response from `opencode api {operation}`: {output.strip()[:200]}') from error
+
+
+def _select_red_model(catalog: list) -> tuple[str, str] | None:
+    variants: dict[str, set] = {}
+    for item in catalog:
+        if not isinstance(item, dict) or item.get('enabled') is False:
+            continue
+        names = item.get('variants') or []
+        variants[f"{item.get('providerID')}/{item.get('id')}"] = {
+            entry.get('id') if isinstance(entry, dict) else entry for entry in names
+        }
+    return next(((model, variant) for model, variant in RED_MODELS
+                 if variant in variants.get(model, ())), None)
+
+
 def launch_red_lead(project: Path, *, dry_run: bool = False) -> None:
     project = project.expanduser().resolve()
-    executable = shutil.which('opencode')
-    if executable is None:
-        installed = Path.home() / '.opencode' / 'bin' / 'opencode'
-        if not installed.is_file():
-            raise ValueError('OpenCode executable not found on PATH or in ~/.opencode/bin')
-        executable = str(installed)
+    executable = _find_opencode()
 
-    try:
-        catalog = subprocess.run([executable, 'models'], cwd=project, text=True,
-                                 capture_output=True, check=True, timeout=30)
-    except subprocess.TimeoutExpired as error:
-        raise ValueError('OpenCode did not list models within 30 seconds') from error
-    except subprocess.CalledProcessError as error:
-        raise ValueError('Could not list models for this project. Check `opencode models`.') from error
+    # Model availability is scoped to a project location, so ask for the
+    # catalog of the target project. It also lists each model's variants.
+    output = _run_opencode(executable, ['api', 'model.list', '--param', f'location[directory]={project}'],
+                           project, 'list models')
+    catalog = _api_data(output, 'model.list')
+    if not isinstance(catalog, list):
+        raise ValueError(f'Unexpected model list from `opencode api model.list`: {output.strip()[:200]}')
+    choice = _select_red_model(catalog)
+    if choice is None:
+        candidates = ', '.join(f'{model}#{variant}' for model, variant in RED_MODELS)
+        raise ValueError(
+            f'No Red model is available for {project}. Red needs one of: {candidates}. '
+            'Connect Claude Agent, Anthropic, or OpenAI with `opencode auth login`.'
+        )
+    model, variant = choice
 
-    available = set(catalog.stdout.split())
-    model = next((candidate for candidate in RED_MODELS if candidate in available), None)
-    if model is None:
-        raise ValueError('No Red model is available. Connect Anthropic or OpenAI in OpenCode with /connect.')
+    print(f'red-lead: {model}#{variant}', flush=True)
+    if dry_run:
+        return
 
-    print(f'red-lead: {model}', flush=True)
-    if not dry_run:
-        os.execv(executable, [executable, '--agent', 'red-lead', '--model', model, str(project)])
+    # The OpenCode 2 TUI has no --agent or --model flags, so create the session
+    # through the server API and open it by ID.
+    provider_id, model_id = model.split('/', 1)
+    request = {
+        'agent': 'red-lead',
+        'model': {'providerID': provider_id, 'id': model_id, 'variant': variant},
+        'location': {'directory': str(project)},
+    }
+    output = _run_opencode(executable, ['api', 'session.create', '--data', json.dumps(request)],
+                           project, 'create a Red session')
+    session = _api_data(output, 'session.create')
+    session_id = session.get('id') if isinstance(session, dict) else None
+    if not isinstance(session_id, str) or not SESSION_ID.fullmatch(session_id):
+        raise ValueError(f'Unexpected session ID from `opencode api session.create`: {session_id!r}')
+
+    os.execv(executable, [executable, '--session', session_id, str(project)])
 
 
 def build_local_provider(port: int, model: str, context: int) -> dict:
@@ -129,6 +207,90 @@ def _write_config(path: Path, config: dict) -> str | None:
     return backup
 
 
+def _load_state(target_dir: Path) -> dict:
+    path = target_dir / STATE_FILE
+    if not path.is_file():
+        return {}
+    try:
+        state = json.loads(path.read_text(encoding='utf-8'))
+    except json.JSONDecodeError as error:
+        raise ValueError(f'Could not parse {path}: {error}') from error
+    if not isinstance(state, dict):
+        raise ValueError(f'Expected a JSON object in {path}')
+    return state
+
+
+def _write_state(target_dir: Path, state: dict) -> None:
+    path = target_dir / STATE_FILE
+    if state:
+        path.write_text(json.dumps(state, indent=2) + '\n', encoding='utf-8')
+    elif path.exists():
+        path.unlink()
+
+
+def _hide_builtins(config: dict, state: dict, config_path: Path) -> None:
+    # OpenCode 2 reads both the V1 `agent` map and the V2 `agents` map. Reuse
+    # the V2 map when present so a V2 value does not override this change.
+    key = 'agents' if 'agents' in config else 'agent'
+    agents = config.setdefault(key, {})
+    if not isinstance(agents, dict):
+        raise ValueError(f'Expected "{key}" to be an object in {config_path}')
+    for name in HIDDEN_BUILTINS:
+        entry = agents.get(name)
+        if entry is not None and not isinstance(entry, dict):
+            raise ValueError(f'Expected "{key}.{name}" to be an object in {config_path}')
+
+    record = state.setdefault('hidden_builtins', {})
+    for name in HIDDEN_BUILTINS:
+        entry = agents.setdefault(name, {})
+        if entry.get('hidden') is True:
+            continue
+        # A null `hidden` in the record means that the key did not exist.
+        record[name] = {'key': key, 'hidden': entry.get('hidden')}
+        entry['hidden'] = True
+    if not record:
+        del state['hidden_builtins']
+
+
+def _restore_builtins(config: dict, record: dict) -> bool:
+    """Undo `_hide_builtins` and remove each restored name from `record`."""
+    changed = False
+    for name in [name for name in HIDDEN_BUILTINS if name in record]:
+        saved = record[name]
+        key = saved.get('key') if isinstance(saved, dict) else None
+        agents = config.get(key) if key in ('agent', 'agents') else None
+        entry = agents.get(name) if isinstance(agents, dict) else None
+        # Keep the value if the user changed it after the install.
+        if not isinstance(entry, dict) or entry.get('hidden') is not True:
+            continue
+        if saved.get('hidden') is None:
+            del entry['hidden']
+        else:
+            entry['hidden'] = saved['hidden']
+        if not entry:
+            del agents[name]
+        if not agents:
+            del config[key]
+        del record[name]
+        changed = True
+    return changed
+
+
+def _hidden_builtins(config: dict) -> list[str]:
+    agents = config.get('agents', config.get('agent'))
+    if not isinstance(agents, dict):
+        return []
+    return [name for name in HIDDEN_BUILTINS
+            if isinstance(agents.get(name), dict) and agents[name].get('hidden') is True]
+
+
+def _is_local_model(selector) -> bool:
+    # OpenCode accepts `provider/model` strings and expanded selector objects.
+    if isinstance(selector, str):
+        return selector.startswith('local-llama/')
+    return isinstance(selector, dict) and selector.get('providerID') == 'local-llama'
+
+
 def _is_repo_symlink(path: Path) -> bool:
     if not path.is_symlink():
         return False
@@ -188,10 +350,20 @@ def install_opencode(
 
     providers['local-llama'] = build_local_provider(port, model, context)
 
-    if created or set_default:
+    state = _load_state(target_dir)
+    current_default = config.get('default_agent')
+    stale_default = current_default in MANAGED_AGENT_IDS and current_default not in MODE_PRIMARY_AGENTS[mode]
+    if created or set_default or stale_default:
         config['default_agent'] = default_agent
         if mode == 'local':
             config['model'] = f'local-llama/{model}'
+            _restore_builtins(config, state.pop('hidden_builtins', None) or {})
+        else:
+            # Agents without their own model, such as general and explore,
+            # use the root model. Hybrid mode should not route them to Qwen4.
+            if _is_local_model(config.get('model')):
+                del config['model']
+            _hide_builtins(config, state, config_path)
 
     agents_dir = target_dir / 'agents'
     selected_names = {item.name for item in source_files}
@@ -210,6 +382,7 @@ def install_opencode(
     if not dry_run:
         agents_dir.mkdir(parents=True, exist_ok=True)
         backup = _write_config(config_path, config)
+        _write_state(target_dir, state)
 
     # Remove stale managed Ranger links from the other mode (e.g., hybrid -> local).
     for stale_name in sorted(MANAGED_AGENTS - selected_names):
@@ -236,6 +409,7 @@ def install_opencode(
         'config_created': created,
         'config_backup': backup,
         'default_agent': config.get('default_agent'),
+        'hidden_builtins': _hidden_builtins(config),
         'link_type': 'copy' if copy else 'symlink',
         'installed_agents': installed,
         'removed_stale_agents': removed,
@@ -256,23 +430,34 @@ def uninstall_opencode(
     config_path = _config_path(target_dir)
     backup = None
     provider_removed = False
-    if config_path.is_file():
-        config, _ = _load_config(config_path)
-        providers = config.get('provider') or {}
-        legacy_path = target_dir / 'opencode.json'
-        if config_path != legacy_path and 'local-llama' not in providers and legacy_path.is_file():
-            config_path = legacy_path
-            config, _ = _load_config(config_path)
-            providers = config.get('provider')
+    state = _load_state(target_dir)
+    hidden_record = state.pop('hidden_builtins', None) or {}
+    # Earlier installs may have written opencode.json next to opencode.jsonc,
+    # so clean every config file in the directory. Each step runs on its own,
+    # so the cleanup still works after the user removes the provider by hand.
+    for path in (target_dir / 'opencode.jsonc', target_dir / 'opencode.json'):
+        if not path.is_file():
+            continue
+        config, _ = _load_config(path)
+        changed = False
+        providers = config.get('provider')
         if isinstance(providers, dict) and 'local-llama' in providers:
-            provider_removed = True
-            if not dry_run:
-                del providers['local-llama']
-                if not providers:
-                    del config['provider']
-                if config.get('default_agent') in {name[:-3] for name in MANAGED_AGENTS}:
-                    del config['default_agent']
-                backup = _write_config(config_path, config)
+            del providers['local-llama']
+            if not providers:
+                del config['provider']
+            provider_removed = changed = True
+        if config.get('default_agent') in MANAGED_AGENT_IDS:
+            del config['default_agent']
+            changed = True
+        if _is_local_model(config.get('model')):
+            del config['model']
+            changed = True
+        if _restore_builtins(config, hidden_record):
+            changed = True
+        if changed and not dry_run:
+            backup = _write_config(path, config) or backup
+    if not dry_run and target_dir.is_dir():
+        _write_state(target_dir, state)
 
     if agents_dir.is_dir():
         for name in sorted(MANAGED_AGENTS):
@@ -318,6 +503,7 @@ def format_install_summary(result: dict) -> str:
         f"{prefix}Installed Agent Rangers ({result['mode']} mode) into {result['target']}",
         f"  Config: {result['config_path']} ({config_state})",
         f"  Default agent: {result['default_agent'] or 'unchanged'}",
+        f"  Hidden built-in agents: {', '.join(result['hidden_builtins']) or 'none'}",
         f"  Agents ({result['link_type']}, {len(result['installed_agents'])}): "
         f"{', '.join(result['installed_agents'])}",
     ]
