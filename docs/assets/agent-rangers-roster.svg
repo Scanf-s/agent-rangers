@@ -1,0 +1,138 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 880 390" width="880" height="390" role="img" aria-labelledby="roster-title roster-desc">
+  <title id="roster-title">Agent Rangers: Hybrid Multi-Agent Roster</title>
+  <desc id="roster-desc">Nine color-coded coding agents combining cloud frontier models (Claude 5.5 Opus and Sonnet, GPT 6.2 Sol and Astra), Gemini tiers (Neon, Carbon, Hydrogen), and local Qwen4-35B-A3B on an 8 GiB RTX 3060 Ti.</desc>
+
+  <defs>
+    <style>
+      .font { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif; }
+      .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, monospace; }
+      .title { font-size: 16px; font-weight: 700; fill: #0f172a; }
+      .subtitle { font-size: 11.5px; fill: #475569; }
+      .handle { font-size: 13px; font-weight: 700; fill: #0f172a; }
+      .role { font-size: 11px; fill: #334155; }
+      .model { font-size: 10px; fill: #64748b; }
+      .badge-text { font-size: 9.5px; font-weight: 700; }
+      .footer { font-size: 10.5px; fill: #64748b; }
+      .card { fill: #ffffff; stroke: #e2e8f0; stroke-width: 1; }
+    </style>
+  </defs>
+
+  <!-- Outer container -->
+  <rect x="0.5" y="0.5" width="879" height="389" rx="12" fill="#f8fafc" stroke="#d0d7de" />
+
+  <!-- Header -->
+  <text x="24" y="31" class="font title">Agent Rangers: Hybrid Multi-Agent Roster</text>
+  <text x="24" y="49" class="font subtitle">Cloud frontier orchestration, Gemini tier specialists, and zero-cost local Qwen4 on RTX 3060 Ti (8 GiB VRAM)</text>
+  <line x1="24" y1="62" x2="856" y2="62" stroke="#e2e8f0" stroke-width="1" />
+
+  <!-- ROW 1: Command & Architecture (y=76..160) -->
+
+  <!-- Red: red-lead -->
+  <g transform="translate(24,76)">
+    <rect width="268" height="84" rx="8" class="card" />
+    <rect x="0" y="0" width="7" height="84" rx="3" fill="#dc2626" />
+    <text x="18" y="25" class="mono handle">@red-lead</text>
+    <rect x="192" y="12" width="64" height="17" rx="8.5" fill="#fee2e2" />
+    <text x="224" y="23.5" text-anchor="middle" class="font badge-text" fill="#b91c1c">LEADER</text>
+    <text x="18" y="47" class="font role">Orchestrator, routing, escalation</text>
+    <text x="18" y="67" class="font model">Claude 5.5 Opus (xhigh) | Fallback: Neon</text>
+  </g>
+
+  <!-- Blue: blue-coder -->
+  <g transform="translate(306,76)">
+    <rect width="268" height="84" rx="8" class="card" />
+    <rect x="0" y="0" width="7" height="84" rx="3" fill="#2563eb" />
+    <text x="18" y="25" class="mono handle">@blue-coder</text>
+    <rect x="184" y="12" width="72" height="17" rx="8.5" fill="#dbeafe" />
+    <text x="220" y="23.5" text-anchor="middle" class="font badge-text" fill="#1d4ed8">CORE CODE</text>
+    <text x="18" y="47" class="font role">Multi-file logic &amp; local escalations</text>
+    <text x="18" y="67" class="font model">Claude 5.5 Sonnet (xhigh) | Fallback: Neon</text>
+  </g>
+
+  <!-- Green: green-arch -->
+  <g transform="translate(588,76)">
+    <rect width="268" height="84" rx="8" class="card" />
+    <rect x="0" y="0" width="7" height="84" rx="3" fill="#16a34a" />
+    <text x="18" y="25" class="mono handle">@green-arch</text>
+    <rect x="184" y="12" width="72" height="17" rx="8.5" fill="#dcfce7" />
+    <text x="220" y="23.5" text-anchor="middle" class="font badge-text" fill="#15803d">ARCHITECT</text>
+    <text x="18" y="47" class="font role">Large-context specs &amp; design checks</text>
+    <text x="18" y="67" class="font model">Gemini Neon (high) | On-demand</text>
+  </g>
+
+  <!-- ROW 2: Local Fast Squad & Parallel Scout (y=172..256) -->
+
+  <!-- Yellow: yellow-coder -->
+  <g transform="translate(24,172)">
+    <rect width="268" height="84" rx="8" class="card" />
+    <rect x="0" y="0" width="7" height="84" rx="3" fill="#eab308" />
+    <text x="18" y="25" class="mono handle">@yellow-coder</text>
+    <rect x="184" y="12" width="72" height="17" rx="8.5" fill="#fef9c3" />
+    <text x="220" y="23.5" text-anchor="middle" class="font badge-text" fill="#a16207">LOCAL GPU</text>
+    <text x="18" y="47" class="font role">Scoped 1-2 file fixes &amp; unit tests</text>
+    <text x="18" y="67" class="font model">Local Qwen4-35B-A3B (16K, reasoning off)</text>
+  </g>
+
+  <!-- Silver: silver-scout -->
+  <g transform="translate(306,172)">
+    <rect width="268" height="84" rx="8" class="card" />
+    <rect x="0" y="0" width="7" height="84" rx="3" fill="#64748b" />
+    <text x="18" y="25" class="mono handle">@silver-scout</text>
+    <rect x="184" y="12" width="72" height="17" rx="8.5" fill="#f1f5f9" />
+    <text x="220" y="23.5" text-anchor="middle" class="font badge-text" fill="#475569">LOCAL GPU</text>
+    <text x="18" y="47" class="font role">Read-only lookup &amp; short diff checks</text>
+    <text x="18" y="67" class="font model">Local Qwen4-35B-A3B (16K, read-only)</text>
+  </g>
+
+  <!-- Cyan: cyan-scout -->
+  <g transform="translate(588,172)">
+    <rect width="268" height="84" rx="8" class="card" />
+    <rect x="0" y="0" width="7" height="84" rx="3" fill="#06b6d4" />
+    <text x="18" y="25" class="mono handle">@cyan-scout</text>
+    <rect x="188" y="12" width="68" height="17" rx="8.5" fill="#cffafe" />
+    <text x="222" y="23.5" text-anchor="middle" class="font badge-text" fill="#0e7490">PARALLEL</text>
+    <text x="18" y="47" class="font role">Concurrent scans &amp; &gt;16K log triage</text>
+    <text x="18" y="67" class="font model">Gemini Hydrogen (low) | Read-only</text>
+  </g>
+
+  <!-- ROW 3: UI/Docs & Review Gates (y=268..352) -->
+
+  <!-- Pink: pink-ui -->
+  <g transform="translate(24,268)">
+    <rect width="268" height="84" rx="8" class="card" />
+    <rect x="0" y="0" width="7" height="84" rx="3" fill="#ec4899" />
+    <text x="18" y="25" class="mono handle">@pink-ui</text>
+    <rect x="184" y="12" width="72" height="17" rx="8.5" fill="#fce7f3" />
+    <text x="220" y="23.5" text-anchor="middle" class="font badge-text" fill="#be185d">UI &amp; DOCS</text>
+    <text x="18" y="47" class="font role">Docs, README, SVG/Mermaid, frontend</text>
+    <text x="18" y="67" class="font model">Gemini Carbon (medium docs / high UI)</text>
+  </g>
+
+  <!-- Black: black-review -->
+  <g transform="translate(306,268)">
+    <rect width="268" height="84" rx="8" class="card" />
+    <rect x="0" y="0" width="7" height="84" rx="3" fill="#1e293b" />
+    <text x="18" y="25" class="mono handle">@black-review</text>
+    <rect x="188" y="12" width="68" height="17" rx="8.5" fill="#e2e8f0" />
+    <text x="222" y="23.5" text-anchor="middle" class="font badge-text" fill="#1e293b">REVIEWER</text>
+    <text x="18" y="47" class="font role">1st-pass review: bugs &amp; edge cases</text>
+    <text x="18" y="67" class="font model">GPT 6.2 Sol (high) | Read-only</text>
+  </g>
+
+  <!-- White: white-final -->
+  <g transform="translate(588,268)">
+    <rect width="268" height="84" rx="8" class="card" />
+    <rect x="0" y="0" width="7" height="84" rx="3" fill="#cbd5e1" />
+    <rect x="0.5" y="0.5" width="6" height="83" rx="2.5" fill="#ffffff" stroke="#94a3b8" stroke-width="1" />
+    <text x="18" y="25" class="mono handle">@white-final</text>
+    <rect x="180" y="12" width="76" height="17" rx="8.5" fill="#f1f5f9" stroke="#cbd5e1" stroke-width="1" />
+    <text x="218" y="23.5" text-anchor="middle" class="font badge-text" fill="#334155">FINAL GATE</text>
+    <text x="18" y="47" class="font role">Merge gate: security &amp; regressions</text>
+    <text x="18" y="67" class="font model">GPT 6.2 Astra (high) | High-risk only</text>
+  </g>
+
+  <!-- Footer -->
+  <line x1="24" y1="364" x2="856" y2="364" stroke="#e2e8f0" stroke-width="1" />
+  <text x="24" y="380" class="font footer">Local squad runs on 1 slot (-np 1, 16K context). Escalate to @blue-coder after 2 local test failures.</text>
+  <text x="856" y="380" text-anchor="end" class="mono footer">examples/hybrid-opencode/</text>
+</svg>

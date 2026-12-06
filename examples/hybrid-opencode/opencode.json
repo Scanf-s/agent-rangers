@@ -1,6 +1,6 @@
 {
   "$schema": "https://opencode.ai/config.json",
-  "default_agent": "orchestrator",
+  "default_agent": "red-lead",
   "compaction": {
     "reserved": 4096,
     "preserve_recent_tokens": 4096
