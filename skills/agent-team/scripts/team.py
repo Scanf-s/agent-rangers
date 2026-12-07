@@ -1,0 +1,278 @@
+"""Pick worker models from the current quota, and build worker specs for the agent-team skill."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+ROLES_DIR = Path(__file__).resolve().parent.parent / 'roles'
+
+# Percent of a quota window that is already used.
+ECONOMY_AT = 70
+STOP_AT = 90
+
+# Each role uses its first candidate whose pool is below the candidate's weekly limit
+# and below STOP_AT in the 5-hour window. A candidate is (agent, model, effort, pool, weekly limit).
+ROLES = {
+    'plan-review': [
+        ('codex', 'gpt-6.2-astra', 'high', 'codex', ECONOMY_AT),
+        ('codex', 'gpt-6.2-sol', 'high', 'codex', STOP_AT),
+    ],
+    'code-review': [
+        ('codex', 'gpt-6.2-sol', 'high', 'codex', STOP_AT),
+    ],
+    # The orchestrator also runs on the Claude quota, so the implementer moves to
+    # Antigravity's separate Claude quota before the Claude quota runs low.
+    'implement': [
+        ('claude', 'claude-sonnet-5-5', 'high', 'claude', ECONOMY_AT),
+        ('antigravity', 'claude-sonnet-5-5-high', None, 'agy-claude', STOP_AT),
+        ('claude', 'claude-sonnet-5-5', 'high', 'claude', STOP_AT),
+    ],
+    'edit': [
+        ('antigravity', 'gemini-4-neon-medium', None, 'agy-gemini', ECONOMY_AT),
+        ('antigravity', 'gemini-4-carbon-medium', None, 'agy-gemini', STOP_AT),
+    ],
+}
+
+SPEC_ROLES = ('implementer', 'reviewer', 'editor')
+REQUIRED_SECTIONS = ('## Goal', '## Context', '## Scope', '## Verify', '## Deliverable')
+BANNED_CHARACTERS = {'\u2014': 'an em dash', '\u00b7': 'a middle dot'}
+INLINE_CODE = re.compile(r'`[^`\n]*`')
+# Markdown allows up to three spaces before a fence marker. With more, the line is code.
+FENCE = re.compile(r'^ {0,3}(`{3,}|~{3,})(.*)$')
+
+
+def _pool(session=None, weekly=None, plan=None, session_reset=None, weekly_reset=None, error=None) -> dict:
+    return {'session': session, 'weekly': weekly, 'plan': plan,
+            'session_reset': session_reset, 'weekly_reset': weekly_reset, 'error': error}
+
+
+def _dict(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _percent(value) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return float(value)
+
+
+def parse_orca(data) -> dict:
+    """Read the Claude and Codex pools from `orca account list --json`."""
+    limits = _dict(_dict(_dict(data).get('result')).get('rateLimits'))
+    pools = {}
+    for name in ('claude', 'codex'):
+        entry = limits.get(name)
+        if not isinstance(entry, dict) or entry.get('status') != 'ok':
+            pools[name] = _pool(error=_dict(entry).get('error') or 'Orca reports no usage')
+            continue
+        session = _dict(entry.get('session'))
+        weekly = _dict(entry.get('weekly'))
+        pools[name] = _pool(_percent(session.get('usedPercent')), _percent(weekly.get('usedPercent')),
+                            entry.get('planType'), session.get('resetDescription'), weekly.get('resetDescription'))
+    return pools
+
+
+def parse_agy(data) -> dict:
+    """Read the Gemini and Claude pools from `agy usage --json`."""
+    groups = _dict(_dict(_dict(data).get('command')).get('data')).get('groups')
+    pools = {}
+    for group in groups if isinstance(groups, list) else []:
+        name = str(_dict(group).get('name', '')).lower()
+        pool = 'agy-gemini' if name.startswith('gemini') else 'agy-claude' if 'claude' in name else None
+        if pool is None:
+            continue
+        used = {}
+        resets = {}
+        buckets = _dict(group).get('buckets')
+        for bucket in map(_dict, buckets if isinstance(buckets, list) else []):
+            window = bucket.get('window')
+            remaining = _percent(bucket.get('remaining_fraction'))
+            if window in ('5h', 'weekly') and remaining is not None:
+                used[window] = (1 - remaining) * 100
+                resets[window] = bucket.get('reset_time')
+        pools[pool] = _pool(used.get('5h'), used.get('weekly'), None, resets.get('5h'), resets.get('weekly'))
+    for pool in ('agy-gemini', 'agy-claude'):
+        pools.setdefault(pool, _pool(error='agy usage has no group for this pool'))
+    return pools
+
+
+def _run_json(command: list[str]):
+    result = subprocess.run(command, capture_output=True, text=True, timeout=60, check=True)
+    return json.loads(result.stdout)
+
+
+def read_pools() -> dict:
+    pools = {}
+    readers = (
+        ([os.environ.get('ORCA_CLI_COMMAND') or 'orca', 'account', 'list', '--json'], parse_orca, ('claude', 'codex')),
+        (['agy', 'usage', '--json'], parse_agy, ('agy-gemini', 'agy-claude')),
+    )
+    for command, parse, names in readers:
+        try:
+            pools.update(parse(_run_json(command)))
+        except (OSError, ValueError, subprocess.SubprocessError) as error:
+            for name in names:
+                pools[name] = _pool(error=f'`{" ".join(command)}` failed: {error}')
+    return pools
+
+
+def _show(value) -> str:
+    return '?' if value is None else f'{round(value, 1):g}%'
+
+
+def _blocker(pool: dict, weekly_limit: int) -> str | None:
+    """Return why a pool cannot take a candidate, or None. Unknown usage does not block."""
+    if pool['session'] is not None and pool['session'] >= STOP_AT:
+        return f"5-hour usage is {_show(pool['session'])} (resets {pool['session_reset'] or 'unknown'})"
+    if pool['weekly'] is not None and pool['weekly'] >= weekly_limit:
+        return (f"weekly usage is {_show(pool['weekly'])} "
+                f"(limit {weekly_limit}%, resets {pool['weekly_reset'] or 'unknown'})")
+    return None
+
+
+def choose(pools: dict) -> tuple[dict, list[str]]:
+    """Return the selected candidate per role (None means ask the user) and notes."""
+    selected = {}
+    notes = []
+    for name in sorted(pools):
+        pool = pools[name]
+        if pool['error']:
+            notes.append(f'{name}: usage unknown ({pool["error"]}).')
+            continue
+        missing = [label for label, key in (('5-hour', 'session'), ('weekly', 'weekly')) if pool[key] is None]
+        if missing:
+            notes.append(f'{name}: {" and ".join(missing)} usage unknown.')
+    for role, candidates in ROLES.items():
+        selected[role] = None
+        skipped = []
+        for agent, model, effort, pool_name, weekly_limit in candidates:
+            reason = _blocker(pools.get(pool_name) or _pool(error='missing'), weekly_limit)
+            if reason is None:
+                selected[role] = {'agent': agent, 'model': model, 'effort': effort, 'pool': pool_name}
+                break
+            skipped.append(f'{model} skipped because {pool_name} {reason}')
+        if skipped:
+            outcome = 'ask the user' if selected[role] is None else f"use {selected[role]['model']}"
+            notes.append(f'{role}: {"; ".join(skipped)}. Next step: {outcome}.')
+    return selected, notes
+
+
+def exit_code(selected: dict, role: str | None = None) -> int:
+    """Return 3 when the given role, or any role when none is given, needs the user."""
+    blocked = selected[role] is None if role else None in selected.values()
+    return 3 if blocked else 0
+
+
+def format_models(pools: dict, selected: dict, notes: list[str]) -> str:
+    lines = ['Quota used (5-hour / weekly)']
+    for name in sorted(pools):
+        pool = pools[name]
+        plan = f"  plan: {pool['plan']}" if pool['plan'] else ''
+        lines.append(f"  {name:<11} {_show(pool['session']):>6} / {_show(pool['weekly']):>6}{plan}")
+    lines += ['', f"{'Role':<12} {'Agent':<12} {'Model':<24} Effort"]
+    for role, choice in selected.items():
+        if choice is None:
+            lines.append(f'{role:<12} ASK USER')
+        else:
+            lines.append(f"{role:<12} {choice['agent']:<12} {choice['model']:<24} {choice['effort'] or '-'}")
+    if notes:
+        lines += ['', 'Notes'] + [f'- {note}' for note in notes]
+    return '\n'.join(lines)
+
+
+def _classify(lines: list[str]) -> list[tuple[int, str, str]]:
+    """Return (line number, text, kind), where kind is 'prose', 'fence', or 'code'."""
+    result = []
+    fence = None
+    for number, line in enumerate(lines, start=1):
+        match = FENCE.match(line)
+        marker, rest = match.groups() if match else ('', '')
+        # Markdown closes a block only with the same character, at least as many times,
+        # and nothing else on the line. A backtick fence cannot have a backtick after it.
+        if fence is None and marker and not (marker[0] == '`' and '`' in rest):
+            fence = marker
+            kind = 'fence'
+        elif fence and marker[:1] == fence[0] and len(marker) >= len(fence) and not rest.strip():
+            fence = None
+            kind = 'fence'
+        else:
+            kind = 'code' if fence else 'prose'
+        result.append((number, line, kind))
+    return result
+
+
+def _task_problems(task_text: str) -> list[str]:
+    lines = _classify(task_text.splitlines())
+    problems = []
+    for section in REQUIRED_SECTIONS:
+        starts = [index for index, (_, line, kind) in enumerate(lines) if kind == 'prose' and line.rstrip() == section]
+        if not starts:
+            problems.append(f'missing section "{section}"')
+            continue
+        has_content = False
+        for _, line, kind in lines[starts[0] + 1:]:
+            if kind == 'prose' and line.startswith('## '):
+                break
+            has_content = has_content or (kind != 'fence' and bool(line.strip()))
+        if not has_content:
+            problems.append(f'section "{section}" is empty')
+    # Exact quotations and expected output go in code formatting, so the check skips code.
+    for number, line, kind in lines:
+        for character, name in BANNED_CHARACTERS.items():
+            if kind == 'prose' and character in INLINE_CODE.sub('', line):
+                problems.append(f'line {number} has {name} outside code')
+    return problems
+
+
+def build_spec(role: str, task_text: str) -> str:
+    if role not in SPEC_ROLES:
+        raise ValueError(f'Unknown role {role!r}. Choose from: {", ".join(SPEC_ROLES)}')
+    problems = _task_problems(task_text)
+    if problems:
+        raise ValueError('The task file is not ready: ' + '; '.join(problems))
+    parts = [(ROLES_DIR / 'common.md').read_text(encoding='utf-8'),
+             (ROLES_DIR / f'{role}.md').read_text(encoding='utf-8'),
+             '# Task\n\n' + task_text]
+    return '\n'.join(part.rstrip('\n') + '\n' for part in parts)
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest='command', required=True)
+    models = commands.add_parser('models', help='Show quota usage and the model for each role')
+    models.add_argument('--role', choices=ROLES, help='Exit with 3 only when this role needs the user')
+    models.add_argument('--json', action='store_true', help='Print JSON instead of text')
+    spec = commands.add_parser('spec', help='Write a worker spec: role rules followed by the task')
+    spec.add_argument('role', choices=SPEC_ROLES)
+    spec.add_argument('task', type=Path, help='Markdown task file')
+    spec.add_argument('out', type=Path, help='Spec file to write')
+    args = parser.parse_args(argv)
+
+    if args.command == 'models':
+        pools = read_pools()
+        selected, notes = choose(pools)
+        if args.json:
+            print(json.dumps({'pools': pools, 'roles': selected, 'notes': notes}, indent=2))
+        else:
+            print(format_models(pools, selected, notes))
+        return exit_code(selected, args.role)
+
+    try:
+        text = build_spec(args.role, args.task.read_text(encoding='utf-8'))
+    except (OSError, ValueError) as error:
+        print(error, file=sys.stderr)
+        return 1
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(text, encoding='utf-8')
+    print(args.out)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

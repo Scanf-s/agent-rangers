@@ -1,22 +1,19 @@
 # Agent Rangers instructions
 
-**Agent Rangers** orchestrates color-coded coding agents across cloud frontier models, Gemini tiers, and a local `Qwen4-35B-A3B Q4_K_M` Command Center. `workbench/` installs and launches the Rangers, and the separate `qwen4-local` repository serves the local model.
+This repository holds the `agent-team` skill, its role rules, and the Antigravity plugin that installs the shared rules.
 
-## Repository conventions
+## Conventions
 
-- Keep `workbench/` pure Python 3.12 using only the standard library. Do not add third-party package dependencies.
-- Keep `examples/local-opencode/opencode.json` and `examples/hybrid-opencode/opencode.json` synchronized with the `llama-server` defaults of `python3 -m qwen4 serve` in the `qwen4-local` repository (port `8080`, model ID `qwen4`, context `16384`).
-- Use the `color-role` naming scheme for OpenCode agents (`red-lead`, `blue-coder`, `yellow-coder`, `silver-scout`, `cyan-scout`, `pink-ui`, `green-arch`, `black-review`, `white-final`).
-- Keep `.local/` ignored by Git. Never commit downloaded binaries, GGUF shards, or run logs.
-- Update `README.md` or `docs/` when changing CLI flags, presets, or Ranger roles.
+- Write Python for Python 3.9 or later, with the standard library only. Use `from __future__ import annotations` for modern type hints.
+- Keep model IDs and quota limits in `skills/agent-team/scripts/team.py` only. When they change, update the role table in `README.md`. A test checks that the README lists every model.
+- Keep `agy-plugin/rules/AGENTS.md` as a link to `skills/agent-team/roles/common.md`, so that both use one text.
+- Write the role files and the skill in plain English. Do not use em dashes or middle dots outside code. A test checks this.
+- This is a personal repository. Do not write company names, customers, internal hosts, internal repositories, or colleagues' names in any file.
 
-## Local 16K context discipline (`yellow-coder`, `silver-scout`)
+## Verify
 
-- Read targeted files and line ranges rather than scanning the full repository on every turn.
-- Keep diffs small and verify each step with focused tests.
-- Preserve unchanged conversation prefixes during a session so `llama-server` can reuse its KV prompt cache.
-
-## Verification commands
-
-- Run unit tests: `python3 -m unittest discover -s tests`
-- Preview global OpenCode installation: `python3 -m workbench install-opencode --mode hybrid --dry-run`
+```sh
+python3 -m unittest discover -s tests
+python3 install.py --dry-run
+agy plugin validate agy-plugin --strict
+```
