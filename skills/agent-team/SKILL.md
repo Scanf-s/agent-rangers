@@ -25,7 +25,7 @@ Load the `orchestration` skill first and follow its guide for every Orca command
 
 ## Before you start
 
-1. List the directories in `<git-common-dir>/agent-team/`. Get `<git-common-dir>` from `git rev-parse --path-format=absolute --git-common-dir`. For a directory with `state.json`, ask the user whether to continue that run or to end it with `close --abandon`. If the user continues it, skip the rest of this section and follow "Continue a run in a new session". For a directory without `state.json` (from an older version of this skill), tell the user, keep it, and do not reuse its name.
+1. List the directories in `<git-common-dir>/agent-team/`. Get `<git-common-dir>` from `git rev-parse --path-format=absolute --git-common-dir`. For a directory with `state.json`, ask the user whether to continue that run or to end it with `close --abandon` (see "End a run with `--abandon`"). If the user continues it, skip the rest of this section and follow "Continue a run in a new session". For a directory without `state.json` (from an older version of this skill), tell the user, keep it, and do not reuse its name.
 2. If the task is small (one or two files, a few lines, no design choice, and no change that other code depends on), tell the user in one line and do it directly in this session. Run the team only if the user then asks for it.
 3. Run `git status` in the project. If there are changes that the user has not committed, ask the user how to handle them. The index must be empty before a worker starts, because a worker's commit includes everything that is staged. Unstaged changes may stay only in files outside the plan's scope, and the Context section of every task must list them.
 4. If the current branch is the default branch, create a local feature branch.
@@ -47,8 +47,9 @@ python3 -I <skill-dir>/scripts/team.py start <run-dir> <role> --session-model <y
 - If it exits with code 3, the role or your own quota needs the user. Stop and ask the user. The user can wait for the reset time or allow a model change. A blocked role does not block the other steps.
 - If it exits with code 1, it refused the action (for example, a task file with a missing section, or a CLI that is not on `PATH`). Read the message and fix the cause.
 - If `init` or `start` fails for an unclear reason, run `python3 -I <skill-dir>/scripts/team.py check` and show the user the `FAIL` lines.
-- After each worker report and your decision about it, run `python3 -I <skill-dir>/scripts/team.py finish <run-dir> <worker> --outcome <done|quota|failed>`. For a reviewer, add `--findings <n> --accepted <n> --rejected <n>`. The script appends one line to the records file, so run `finish` once for each worker.
-- If a worker stops because of a quota limit, do not retry it. Follow "When a worker stops early", and tell the user.
+- After each worker report and your decision about it, run `python3 -I <skill-dir>/scripts/team.py finish <run-dir> <worker> --outcome <outcome>`. For a reviewer, add `--findings <n> --accepted <n> --rejected <n>`. The script appends one line to the records file, so run `finish` once for each worker.
+- The outcomes are `done` (the worker reported and you checked the result), `quota` (it stopped because of a quota limit), `failed` (it stopped for another reason), and `cancelled` (the `worker-start` command never reached Orca, or the user declined the worker after `start` recorded it).
+- If a worker stops because of a quota limit, do not start it again on the same agent and model without asking the user. Follow "When a worker stops early", and tell the user.
 
 ### Unknown usage
 
@@ -64,7 +65,8 @@ You run on the Claude quota. The implementer also uses it until its usage is hig
 
 - At the start of the run, tell the user in one line your model ID and the Claude usage that `init` printed. For a model ID that starts with `claude-fable-`, include the Fable weekly usage from the notes.
 - When the notes say that extra usage is on, tell the user that work past the limit is billed.
-- If `init` or `start` says that `orchestrate` needs the user, stop at that step and tell the user. The run directory keeps its state, so a later session can continue the run.
+- If `start` says that `orchestrate` needs the user, stop at that step and tell the user. The run directory keeps its state, so a later session can continue the run.
+- If `init` says that `orchestrate` needs the user, it creates nothing. Tell the user, and run `init` again after the user decides.
 - Do not change the session model yourself.
 
 ## Steps
@@ -85,7 +87,7 @@ Run the steps one at a time with `--worktree current`, because every step uses t
 2. **Plan review.** Start a reviewer with the plan. Check each finding in the code yourself, then update the plan. If the plan still has a design choice or an open question, show the user the options with their pros and cons and your recommendation, and wait for an answer. Otherwise continue without asking.
 3. **Implement.** Start an implementer with the final plan. The implementer commits locally and does not push.
 4. **Code review.** Start a reviewer with the commit range, the plan, and the implementer's task file.
-5. **Fix findings.** Check each finding in the code. Write a task file for the fixes. Then run `start` with `implement`, `--task <task-file>`, and `--round <n>`. Use `--round 1` for the first fix round and `--round 2` for the second. If `start` prints the same agent and model as the worker of step 3, ignore the printed command and send the task file to that worker with `orca orchestration send --to dispatch:<id> --subject "<topic>" --body-file <task-file>`. Otherwise run the `worker-start` command that `start` printed. In both cases it is one worker in `state.json`, and you run `finish` for it. Say which findings you rejected and why. If the fixes change logic, start a short code review of the fix commits. Do at most two fix rounds. If the review of the second round still has an accepted finding of high or medium severity, stop and ask the user.
+5. **Fix findings.** Check each finding in the code. Write a task file for the fixes. Then run `start` with `implement`, `--task <task-file>`, and `--round <n>`. Use `--round 1` for the first fix round and `--round 2` for the second. If `start` prints the same agent and model as the worker of step 3, ignore the printed command and send the task file to that worker with `orca orchestration send --environment local --to dispatch:<id> --subject "<title>" --body-file <task-file>`. Use as the subject exactly the title that `start` printed after `--task-title` (for example `worker-4 implement`), because the resume rule finds a worker by this title. Otherwise run the `worker-start` command that `start` printed. In both cases it is one worker in `state.json`, and you run `finish` for it. Say which findings you rejected and why. If the fixes change logic, start a short code review of the fix commits. Do at most two fix rounds. If the review of the second round still has an accepted finding of high or medium severity, stop and ask the user.
 6. **Edit.** Skip this step if no comment or document changed. Otherwise start an editor with the starting commit, the final commit range, and the list of files with comments or documents. Say which program output, such as help text, it may change.
 7. **Final check and report.** See the sections below.
 
@@ -134,23 +136,33 @@ Keep `decisions.md` in the run directory. After each reviewer report, write ther
 
 A worker can stop without `worker_done`, for example because of a quota limit or a crash. Do these in order:
 
-1. Orca reports the worker. Read its last output with `orca orchestration worker-read`, and check its state with `orca orchestration worker-show`. Start no replacement while the old worker can still run. If Orca cannot confirm that it exited, ask the user.
+1. Orca reports the worker. Read its last output with `orca orchestration worker-read --environment local --dispatch <id>`, and check its state with `orca orchestration worker-show --environment local --dispatch <id>`. Start no replacement while the old worker can still run. If Orca cannot confirm that it exited, ask the user.
 2. Run `finish` with the outcome `quota` or `failed`.
 3. Check that the current branch is the plan's branch. Run `git status` and `git log <starting commit>..HEAD`.
-4. Save uncommitted changes in the plan's files with `git stash push --include-untracked -m "<message>" -- <files>`. Never delete them. Name the stash in the final report.
-5. Run the plan's verification commands on `HEAD`, and write the result to `decisions.md`. If they fail, tell the user.
-6. Write a new task file that lists the finished commits, the remaining plan items, and the stash as unverified material. Run `start` again with the same role and round. If it selects the same agent and pool that just stopped, ask the user.
+4. Save every uncommitted change that the user did not approve at the start. The Context section of the task lists the approved changes. Use `git stash push --include-untracked -m "<message>" -- <files>`, where `<files>` are all changed files that are not approved. Never delete them. Name the stash in the final report. Then run `git status --short` and confirm that only approved changes remain.
+5. Run the plan's verification commands on `HEAD`, and write the result to `decisions.md`. If an approved change is in a file that the verification uses, write in `decisions.md` that the result is not proof about `HEAD`. If the verification fails, tell the user.
+6. Write a new task file that lists the finished commits, the remaining plan items, and the stash as unverified material. Run `python3 -I <skill-dir>/scripts/team.py models --role <role> --session-model <your own model ID>` first. It changes nothing. If it shows the agent and model that just stopped, ask the user before you run `start`. Then run `start` again with the same role and round. If the user declines after `start` recorded the entry, run `finish <n> --outcome cancelled`.
 
 A reviewer changes no file. For a reviewer, only items 1, 2, and 6 apply, and the task file is the same as before.
+
+## End a run with `--abandon`
+
+Before you run `close --abandon`, run `orca orchestration worker-list --environment local --run <orca_run>` and compare it with `state.json`. A worker that still runs can change the same checkout while the next run starts. If no worker without finish data still runs, run `close --abandon`. If a worker can still run, or if Orca cannot confirm that it stopped, ask the user and do not close.
 
 ## Continue a run in a new session
 
 Use this when the user continues a run from "Before you start".
 
-1. Read `state.json` in the run directory, and bind the Orca Run with `orca orchestration run-use --id <orca_run>`, where `<orca_run>` is the value in `state.json`.
-2. Read `plan.md`, `decisions.md`, and `state.json`. Run `orca orchestration task-list --run <orca_run>`. The task titles carry the worker numbers.
-3. Handle each worker that has no finish data as in "When a worker stops early".
-4. Decide which steps are done from `decisions.md`, the role and round of each finished worker, and `git log`. Continue at the first step that is not done. Pass your own current model ID to `start`.
+1. Read `state.json` in the run directory, and bind the Orca Run with `orca orchestration run-use --environment local --id <orca_run>`, where `<orca_run>` is the value in `state.json`.
+2. If `plan.md` does not exist, the earlier session stopped before the plan. Continue at step 1 of "Steps".
+3. Read `plan.md` and `decisions.md`. Run `orca orchestration task-list --environment local --run <orca_run>` and `orca orchestration worker-list --environment local --run <orca_run>`. A task title carries the worker number (`worker-<n> <role>`). `worker-list` gives the Dispatch ID and the state of each task.
+4. For each worker in `state.json` without finish data, choose one case:
+   - Orca has no task with that title. The `worker-start` command never reached Orca. Run `finish <n> --outcome cancelled`, and run `start` again when you reach that step.
+   - Orca shows that the worker reported (`state=succeeded`). Read its report with `orca orchestration worker-read --environment local --dispatch <id>`, check the result as in "Check worker results", record the decisions, and run `finish` with `done`. Do not treat it as a stopped worker.
+   - The worker still runs. Wait for its report, and start nothing else.
+   - The worker stopped without a report. Follow "When a worker stops early".
+   - You cannot tell which case applies. Ask the user, and start nothing.
+5. Decide which steps are done from `decisions.md`, the role and round of each finished worker, and `git log`. Continue at the first step that is not done. Pass your own current model ID to `start`.
 
 ## Final check
 
@@ -158,7 +170,7 @@ Use this when the user continues a run from "Before you start".
 2. Check `git log` and `git diff` for the run. Every change must be inside the plan's scope.
 3. Check that no changed comment or document has an em dash or a middle dot.
 4. Check the diff for credentials, tokens, and internal addresses.
-5. Read `decisions.md` and `state.json`, because the report needs them. Then run `python3 -I <skill-dir>/scripts/team.py close <run-dir>`. It writes the record lines that are missing and deletes the run directory. If it refuses because a worker is not finished, run `finish` for that worker, or use `--abandon` after you tell the user.
+5. Read `decisions.md` and `state.json`, because the report needs them. Then run `python3 -I <skill-dir>/scripts/team.py close <run-dir>`. It writes the record lines that are missing and deletes the run directory. If it refuses because a worker is not finished, run `finish` for that worker. Use `--abandon` only after you tell the user and follow "End a run with `--abandon`".
 
 ## Report to the user
 
