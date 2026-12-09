@@ -164,8 +164,10 @@ def parse_agy(data) -> dict:
         for bucket in map(_dict, buckets if isinstance(buckets, list) else []):
             window = bucket.get('window')
             remaining = _remaining_fraction(bucket.get('remaining_fraction'))
-            if window in ('5h', 'weekly') and remaining is not None:
-                used[window] = (1 - remaining) * 100
+            # A very negative fraction overflows to infinity, so the used percent is checked again.
+            used_percent = None if remaining is None else _percent((1 - remaining) * 100)
+            if window in ('5h', 'weekly') and used_percent is not None:
+                used[window] = used_percent
                 resets[window] = _text(bucket.get('reset_time'))
         pools[pool] = _pool(used.get('5h'), used.get('weekly'), None, resets.get('5h'), resets.get('weekly'),
                             session_reset_at=resets.get('5h'), weekly_reset_at=resets.get('weekly'))
@@ -432,25 +434,42 @@ def records_path(home: Path) -> Path:
 
 
 def _run_path(run_dir: Path, existing: bool = True) -> Path:
-    """Accept only a path inside a directory named `agent-team`. An existing run must not be a symbolic link."""
+    """Accept only a path inside a real directory named `agent-team`. An existing run must not be a link either.
+
+    Directories above `agent-team` may be links, so the path is not fully resolved.
+    """
     path = Path(os.path.abspath(run_dir))
     if path.parent.name != RUN_PARENT:
         raise RunError(f'The run directory must be inside a directory named "{RUN_PARENT}": {run_dir}')
+    if path.parent.is_symlink():
+        raise RunError(f'The "{RUN_PARENT}" directory is a symbolic link: {path.parent}')
     if existing and path.is_symlink():
         raise RunError(f'The run directory is a symbolic link: {run_dir}')
     return path
 
 
+def _valid_state(state) -> bool:
+    if not isinstance(state, dict) or state.get('version') != STATE_VERSION:
+        return False
+    if not all(isinstance(state.get(key), str) and state[key].strip() for key in ('run_id', 'orca_run')):
+        return False
+    workers = state.get('workers')
+    if not isinstance(workers, list) or not all(isinstance(worker, dict) for worker in workers):
+        return False
+    numbers = [worker.get('worker') for worker in workers]
+    if not all(type(number) is int and number >= 1 for number in numbers) or len(set(numbers)) != len(numbers):
+        return False
+    return all(field in worker for worker in workers for field in RECORD_FIELDS if field != 'run_id')
+
+
 def read_state(path: Path) -> dict:
+    if (path / STATE_FILE).is_symlink():
+        raise RunError(f'{path / STATE_FILE} is a symbolic link')
     try:
         state = json.loads((path / STATE_FILE).read_text(encoding='utf-8'))
     except (OSError, ValueError) as error:
         raise RunError(f'{path / STATE_FILE} cannot be read: {error}')
-    workers = state.get('workers') if isinstance(state, dict) else None
-    valid = (isinstance(workers, list) and state.get('version') == STATE_VERSION
-             and isinstance(state.get('run_id'), str) and state['run_id']
-             and all(isinstance(worker, dict) and isinstance(worker.get('worker'), int) for worker in workers))
-    if not valid:
+    if not _valid_state(state):
         raise RunError(f'{path / STATE_FILE} is not a valid state file')
     return state
 
@@ -483,6 +502,8 @@ def init_run(run_dir: Path, session_model: str, orca_run: str, pools: dict,
              allow_unknown: bool = False) -> tuple[int, str]:
     """Create a run directory with state.json. Return (exit code, text)."""
     path = _run_path(run_dir, existing=False)
+    if not orca_run.strip():
+        raise RunError('The Orca Run ID must not be empty')
     if os.path.lexists(path):
         raise RunError(f'{run_dir} already exists. A new run needs a new directory name.')
     selected, notes = choose_all(pools, session_model, allow_unknown)
@@ -492,7 +513,12 @@ def init_run(run_dir: Path, session_model: str, orca_run: str, pools: dict,
     path.mkdir(parents=True)
     state = {'version': STATE_VERSION, 'run_id': secrets.token_hex(6), 'orca_run': orca_run,
              'started_at': _utc_now(), 'workers': []}
-    write_state(path, state)
+    try:
+        write_state(path, state)
+    except BaseException:
+        # Without state.json the name is taken, and close refuses the directory.
+        shutil.rmtree(path, ignore_errors=True)
+        raise
     return 0, f"Run ID: {state['run_id']}\n\n{table}"
 
 
@@ -548,7 +574,7 @@ def _record(state: dict, worker: dict) -> dict:
 
 
 def append_record(records: Path, record: dict) -> bool:
-    """Append one line unless the file already has a line for this run and worker. Return whether it wrote."""
+    """Append one line unless the file already has this exact line. Return whether it wrote."""
     records.parent.mkdir(parents=True, exist_ok=True)
     data = records.read_bytes() if records.exists() else b''
     for line in data.decode('utf-8', errors='replace').splitlines():
@@ -556,12 +582,15 @@ def append_record(records: Path, record: dict) -> bool:
             old = json.loads(line)
         except ValueError:
             continue
-        if isinstance(old, dict) and (old.get('run_id'), old.get('worker')) == (record['run_id'], record['worker']):
+        if old == record:
             return False
     # A half-written last line must not join the new line.
     prefix = '\n' if data and not data.endswith(b'\n') else ''
     with open(records, 'a', encoding='utf-8') as out:
         out.write(prefix + json.dumps(record) + '\n')
+        out.flush()
+        # close deletes the run directory right after the append.
+        os.fsync(out.fileno())
     return True
 
 

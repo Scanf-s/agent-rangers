@@ -130,6 +130,15 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(agy_gemini(five_h=1, weekly=0.5)['session'], 0)
         self.assertAlmostEqual(agy_gemini(five_h=-0.2, weekly=0)['session'], 120)
 
+    def test_an_overflowing_agy_used_percent_becomes_unknown(self):
+        for bad in (-1e308, -1.7e308):
+            with self.subTest(bad=bad):
+                pool = agy_gemini(five_h=bad, weekly=0.25)
+                self.assertEqual((pool['session'], pool['weekly']), (None, 75))
+                self.assertIsNone(pool['session_reset_at'])
+                self.assertFalse(team._is_known(pool))
+                json.dumps(team.snapshot({**pools(), 'agy-gemini': pool}), allow_nan=False)
+
     def test_reads_fable_window_extra_usage_and_reset_times(self):
         pool = orca_claude()
         self.assertEqual((pool['session'], pool['weekly'], pool['fable_weekly']), (60, 57, 44))
@@ -493,6 +502,17 @@ class RunTestCase(unittest.TestCase):
         return team.finish_run(self.run_dir, number, outcome, current or pools(), self.records,
                                (counts.get('findings'), counts.get('accepted'), counts.get('rejected')))
 
+    def call(self, *argv, current=None):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(team, 'read_pools', return_value=current or pools()), \
+                mock.patch.object(team.shutil, 'which', side_effect=lambda command: command), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = team.main([argv[0], *argv[1:], '--home', str(self.root / 'home')])
+            except SystemExit as exit:
+                code = exit.code
+        return code, out.getvalue(), err.getvalue()
+
     def state(self):
         return json.loads((self.run_dir / 'state.json').read_text(encoding='utf-8'))
 
@@ -819,18 +839,143 @@ class StateFileTests(RunTestCase):
         self.assertEqual(os.listdir(self.run_dir), ['state.json'])
 
 
-class RunCommandTests(RunTestCase):
-    def call(self, *argv, current=None):
-        out, err = io.StringIO(), io.StringIO()
-        with mock.patch.object(team, 'read_pools', return_value=current or pools()), \
-                mock.patch.object(team.shutil, 'which', side_effect=lambda command: command), \
-                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
-            try:
-                code = team.main([argv[0], *argv[1:], '--home', str(self.root / 'home')])
-            except SystemExit as exit:
-                code = exit.code
-        return code, out.getvalue(), err.getvalue()
+class RunSafetyTests(RunTestCase):
+    def make_run(self, workers=1):
+        self.init()
+        for _ in range(workers):
+            self.start('edit')
+        (self.run_dir / 'keep.txt').write_text('x', encoding='utf-8')
 
+    def write_state(self, change):
+        state = self.state()
+        change(state)
+        (self.run_dir / 'state.json').write_text(json.dumps(state), encoding='utf-8')
+
+    def assert_untouched(self):
+        self.assertTrue((self.run_dir / 'keep.txt').exists())
+        self.assertTrue((self.run_dir / 'state.json').exists())
+
+    def test_a_linked_agent_team_directory_is_refused_for_every_command(self):
+        self.make_run()
+        outer = self.root / 'outer'
+        outer.mkdir()
+        (outer / 'agent-team').symlink_to(self.run_dir.parent)
+        linked = outer / 'agent-team' / 'run-1'
+        calls = (lambda: team.init_run(outer / 'agent-team' / 'new', 'claude-sonnet-5-5', 'run_trial', pools()),
+                 lambda: team.start_run(linked, 'edit', 'claude-sonnet-5-5', pools(), find=ALL_FOUND),
+                 lambda: team.finish_run(linked, 1, 'done', pools(), self.records),
+                 lambda: team.close_run(linked, True, pools(), self.records))
+        for call in calls:
+            with self.assertRaisesRegex(team.RunError, 'agent-team" directory is a symbolic link'):
+                call()
+        self.assert_untouched()
+        self.assertFalse((self.run_dir.parent / 'new').exists())
+
+    def test_a_link_above_agent_team_is_allowed(self):
+        above = self.root / 'above'
+        above.symlink_to(self.root)
+        run = above / 'agent-team' / 'run-2'
+        self.assertEqual(team.init_run(run, 'claude-sonnet-5-5', 'run_trial', pools())[0], 0)
+        self.assertEqual(team.close_run(run, False, pools(), self.records)[0], 0)
+        self.assertFalse((self.root / 'agent-team' / 'run-2').exists())
+
+    def test_a_state_file_that_is_a_link_is_refused(self):
+        self.make_run()
+        real = self.root / 'real-state.json'
+        (self.run_dir / 'state.json').rename(real)
+        (self.run_dir / 'state.json').symlink_to(real)
+        for call in (lambda: team.finish_run(self.run_dir, 1, 'done', pools(), self.records),
+                     lambda: team.close_run(self.run_dir, True, pools(), self.records)):
+            with self.assertRaisesRegex(team.RunError, 'state.json is a symbolic link'):
+                call()
+        self.assertTrue(real.exists())
+        self.assertTrue((self.run_dir / 'keep.txt').exists())
+
+    def test_a_damaged_state_file_is_refused_and_nothing_is_written_or_deleted(self):
+        damages = {
+            'worker with only its number': lambda state: state['workers'].__setitem__(0, {'worker': 1}),
+            'worker without one field': lambda state: state['workers'][0].pop('outcome'),
+            'boolean number': lambda state: state['workers'][0].update(worker=True),
+            'number 0': lambda state: state['workers'][0].update(worker=0),
+            'negative number': lambda state: state['workers'][0].update(worker=-1),
+            'text number': lambda state: state['workers'][0].update(worker='1'),
+            'duplicate numbers': lambda state: state['workers'].append(dict(state['workers'][0])),
+            'no orca_run': lambda state: state.pop('orca_run'),
+            'empty orca_run': lambda state: state.update(orca_run=''),
+            'blank orca_run': lambda state: state.update(orca_run='  '),
+            'number as orca_run': lambda state: state.update(orca_run=5),
+        }
+        for name, damage in damages.items():
+            with self.subTest(name=name):
+                shutil.rmtree(self.run_dir, ignore_errors=True)
+                self.make_run()
+                self.write_state(damage)
+                before = (self.run_dir / 'state.json').read_text(encoding='utf-8')
+                for call in (lambda: team.finish_run(self.run_dir, 1, 'done', pools(), self.records),
+                             lambda: team.close_run(self.run_dir, True, pools(), self.records),
+                             lambda: self.start('edit')):
+                    with self.assertRaisesRegex(team.RunError, 'is not a valid state file'):
+                        call()
+                self.assertEqual((self.run_dir / 'state.json').read_text(encoding='utf-8'), before)
+                self.assertTrue((self.run_dir / 'keep.txt').exists())
+                self.assertFalse(self.records.exists())
+
+    def test_a_worker_with_only_its_number_gives_exit_code_1_from_the_commands(self):
+        self.make_run()
+        self.write_state(lambda state: state['workers'].__setitem__(0, {'worker': 1}))
+        for argv in (('finish', str(self.run_dir), '1', '--outcome', 'done'), ('close', str(self.run_dir)),
+                     ('close', str(self.run_dir), '--abandon')):
+            with self.subTest(argv=argv):
+                self.assertEqual(self.call(*argv)[0], 1)
+        self.assert_untouched()
+
+    def test_init_refuses_an_empty_orca_run_id(self):
+        for value in ('', '   '):
+            with self.subTest(value=value), self.assertRaisesRegex(team.RunError, 'Orca Run ID'):
+                team.init_run(self.run_dir, 'claude-sonnet-5-5', value, pools())
+        self.assertFalse(self.run_dir.parent.exists())
+
+    def test_a_failed_first_write_removes_the_new_directory(self):
+        with mock.patch.object(team, 'write_state', side_effect=OSError('disk full')), self.assertRaisesRegex(OSError, 'disk full'):
+            self.init()
+        self.assertFalse(self.run_dir.exists())
+        self.init()
+        self.assertTrue((self.run_dir / 'state.json').exists())
+
+    def test_a_line_with_the_same_run_and_worker_but_other_content_does_not_count_as_saved(self):
+        self.make_run(workers=0)
+        self.start('edit')
+        run_id = self.state()['run_id']
+        self.records.parent.mkdir(parents=True)
+        self.records.write_text(json.dumps({'run_id': run_id, 'worker': 1}) + '\n', encoding='utf-8')
+        self.finish(1)
+        lines = self.lines()
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(lines[1]['role'], 'edit')
+
+    def test_an_identical_line_is_not_written_twice_and_a_write_is_flushed_to_disk(self):
+        self.make_run(workers=0)
+        self.start('edit')
+        with mock.patch.object(team.os, 'fsync', wraps=os.fsync) as fsync:
+            self.finish(1)
+            self.assertEqual(fsync.call_count, 2)
+            self.finish(1)
+            self.assertEqual(fsync.call_count, 2)
+        self.assertEqual(len(self.lines()), 1)
+
+    def test_close_flushes_the_record_before_it_deletes_the_directory(self):
+        self.make_run(workers=0)
+        self.start('edit')
+        self.finish(1)
+        self.records.unlink()
+        order = []
+        with mock.patch.object(team.os, 'fsync', side_effect=lambda fd: order.append('fsync')), \
+                mock.patch.object(team.shutil, 'rmtree', side_effect=lambda path: order.append('rmtree')):
+            team.close_run(self.run_dir, False, pools(), self.records)
+        self.assertEqual(order, ['fsync', 'rmtree'])
+
+
+class RunCommandTests(RunTestCase):
     def test_a_whole_run_through_the_commands(self):
         run = str(self.run_dir)
         self.assertEqual(self.call('init', run, '--session-model', 'claude-sonnet-5-5', '--orca-run', 'run_trial')[0], 0)
