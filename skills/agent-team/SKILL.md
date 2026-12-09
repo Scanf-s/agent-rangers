@@ -44,7 +44,7 @@ python3 -I <skill-dir>/scripts/team.py start <run-dir> <role> --session-model <y
 
 - Do not choose another model without asking the user.
 - If it prints notes about a cheaper model, tell the user in one line.
-- If it exits with code 3, the role or your own quota needs the user. Stop and ask the user. The user can wait for the reset time or allow a model change. A blocked role does not block the other steps.
+- If it exits with code 3, the role or your own quota needs the user. Stop and ask the user. The user can wait for the reset time or allow a model change. A blocked worker role does not block the other steps. If your own quota is blocked, the run stops at that step.
 - If it exits with code 1, it refused the action (for example, a task file with a missing section, or a CLI that is not on `PATH`). Read the message and fix the cause.
 - If `init` or `start` fails for an unclear reason, run `python3 -I <skill-dir>/scripts/team.py check` and show the user the `FAIL` lines.
 - After each worker report and your decision about it, run `python3 -I <skill-dir>/scripts/team.py finish <run-dir> <worker> --outcome <outcome>`. For a reviewer, add `--findings <n> --accepted <n> --rejected <n>`. The script appends one line to the records file, so run `finish` once for each worker.
@@ -53,7 +53,7 @@ python3 -I <skill-dir>/scripts/team.py start <run-dir> <role> --session-model <y
 
 ### Unknown usage
 
-If the script cannot read the usage of a pool (a CLI failed, or its output changed), it does not choose that pool silently. The role says `ASK USER` and the notes say why. A usage value that is known and at or above its limit still blocks the pool, even when the other window is unknown. A known candidate below its limits always comes before a candidate with unknown usage.
+If the script cannot read the usage of a pool (a CLI failed, or its output changed), it does not choose that pool silently. It skips that pool and uses a later candidate with known usage. The role says `ASK USER`, and the notes say why, only when the role has no such candidate. A usage value that is known and at or above its limit still blocks the pool, even when the other window is unknown. A known candidate below its limits always comes before a candidate with unknown usage.
 
 Tell the user which pool is unknown. Only if the user allows it, add `--allow-unknown` to every later `init`, `start`, and `models` call of the run. The script does not store this flag, so a later session must ask the user again.
 
@@ -79,7 +79,7 @@ Run the steps one at a time with `--worktree current`, because every step uses t
 | 2. Plan review | `reviewer` | `plan-review` |
 | 3. Implement | `implementer` | `implement` |
 | 4. Code review | `reviewer` | `code-review` |
-| 5. Fix findings | the step 3 worker, or a new `implementer` | `implement` |
+| 5. Fix findings | the last implementer of this run, or a new `implementer` | `implement` |
 | 6. Edit comments and documents | `editor` | `edit` |
 | 7. Final check and report | none (you) | none |
 
@@ -87,7 +87,7 @@ Run the steps one at a time with `--worktree current`, because every step uses t
 2. **Plan review.** Start a reviewer with the plan. Check each finding in the code yourself, then update the plan. If the plan still has a design choice or an open question, show the user the options with their pros and cons and your recommendation, and wait for an answer. Otherwise continue without asking.
 3. **Implement.** Start an implementer with the final plan. The implementer commits locally and does not push.
 4. **Code review.** Start a reviewer with the commit range, the plan, and the implementer's task file.
-5. **Fix findings.** Check each finding in the code. Write a task file for the fixes. Then run `start` with `implement`, `--task <task-file>`, and `--round <n>`. Use `--round 1` for the first fix round and `--round 2` for the second. If `start` prints the same agent and model as the worker of step 3, ignore the printed command and send the task file to that worker with `orca orchestration send --environment local --to dispatch:<id> --subject "<title>" --body-file <task-file>`. Use the exact title that `start` printed after `--task-title` (for example `worker-4 implement`) as the subject, because the resume rule finds a worker by this title. Otherwise run the `worker-start` command that `start` printed. In both cases it is one worker in `state.json`, and you run `finish` for it. Say which findings you rejected and why. If the fixes change logic, start a short code review of the fix commits. Do at most two fix rounds. If the review of the second round still has an accepted finding of high or medium severity, stop and ask the user.
+5. **Fix findings.** Check each finding in the code. Write a task file for the fixes. Then run `start` with `implement`, `--task <task-file>`, and `--round <n>`. Use `--round 1` for the first fix round and `--round 2` for the second. If `start` prints the same agent and model as the last implementer of this run, ignore the printed command and send the task file to that worker with `orca orchestration send --environment local --to dispatch:<id> --subject "<title>" --body-file <task-file>`. Here `<id>` is the Dispatch ID of that worker's last task. Orca opens a closed worker again for this follow-up task. Use the exact title that `start` printed after `--task-title` (for example `worker-4 implement`) as the subject, because the resume rule finds a worker by this title. Otherwise run the `worker-start` command that `start` printed. In both cases it is one worker in `state.json`, and you run `finish` for it. Say which findings you rejected and why. If the fixes change logic, start a short code review of the fix commits with `code-review` and the same `--round <n>` as the fix round. Do at most two fix rounds. If the review of the second round still has an accepted finding of high or medium severity, stop and ask the user.
 6. **Edit.** Skip this step if no comment or document changed. Otherwise start an editor with the starting commit, the final commit range, and the list of files with comments or documents. Say which program output, such as help text, it may change.
 7. **Final check and report.** See the sections below.
 
