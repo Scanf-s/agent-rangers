@@ -30,6 +30,8 @@ python3 -I skills/agent-team/scripts/team.py models --session-model <your full m
 
 `--session-model` takes the full model ID, such as `claude-sonnet-5-5`. A short alias is refused.
 
+You can choose the model for one worker. Tell the orchestrator the agent and the model, and it adds `--agent` and `--model` (and `--effort`, if you name one) to that `start` call. The model uses the same quota check as a table choice, so the 90% limit still applies to its pool. The choice applies to that worker only.
+
 ## Check the setup
 
 If something is unclear, run `check`. It prints one line per check, `ok` or `FAIL` with the reason, and it exits with 0 only when every check passes. It checks that the Orca, `agy`, `claude`, and `codex` commands are on `PATH`, that each of the four usage pools can be read, and that the four role files exist. It does not test whether a model ID is still valid.
@@ -55,7 +57,7 @@ Small tasks skip the team: the main session does them directly.
 
 Each run has a directory under `<git-common-dir>/agent-team/` with `state.json`, the plan, the decisions, and the task files. Git ignores it. When a worker finishes, `scripts/team.py finish` appends one line to `~/.local/state/agent-rangers/runs.jsonl`. The final check deletes the run directory, and the records file stays.
 
-A line holds labels and numbers only: the run ID, the worker number, the role, the fix round, the agent, the model, the effort, the pool and its plan name, the session model, the start and end times (UTC), the outcome (`done`, `quota`, `failed`, `cancelled`, or `abandoned`), the finding counts, and the usage of every pool before and after the worker. It holds no path and no task text.
+A line holds labels and numbers only: the run ID, the worker number, the role, the fix round, the agent, the model, the effort, the pool and its plan name, the source of the model (`table` for the role table, `user` for your choice), the session model, the start and end times (UTC), the outcome (`done`, `quota`, `failed`, `cancelled`, or `abandoned`), the finding counts, and the usage of every pool before and after the worker. It holds no path and no task text.
 
 The usage difference between `before` and `after` is only approximate:
 
