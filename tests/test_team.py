@@ -139,10 +139,11 @@ class ParseTests(unittest.TestCase):
 
     def test_pool_tells_no_fable_window_from_a_fable_window_without_a_number(self):
         entry = ORCA_CLAUDE_WITH_FABLE['result']['rateLimits']['claude']
-        without_window = team.parse_orca({'result': {'rateLimits': {'claude': {
+        without_key = team.parse_orca({'result': {'rateLimits': {'claude': {
             key: value for key, value in entry.items() if key != 'fableWeekly'}}}})['claude']
-        self.assertEqual((without_window['fable_window'], without_window['fable_weekly']), (False, None))
-        for bad in ({'usedPercent': float('nan')}, {'usedPercent': -3}, {}, None, 'bad'):
+        for without_window in (without_key, orca_claude(fableWeekly=None)):
+            self.assertEqual((without_window['fable_window'], without_window['fable_weekly']), (False, None))
+        for bad in ({'usedPercent': float('nan')}, {'usedPercent': -3}, {}, 'bad', []):
             with self.subTest(bad=bad):
                 pool = orca_claude(fableWeekly=bad)
                 self.assertEqual((pool['fable_window'], pool['fable_weekly']), (True, None))
@@ -315,6 +316,11 @@ class OrchestratorTests(unittest.TestCase):
         current = with_claude(fable_window=False, fable_weekly=None)
         self.assertIsNotNone(team.choose_orchestrator(current, self.FABLE)[0])
 
+    def test_a_session_model_with_a_suffix_is_still_a_fable_session(self):
+        suffixed = 'claude-fable-5-2[1m]'
+        self.assertIsNone(team.choose_orchestrator(with_claude(fable_weekly=95), suffixed)[0])
+        self.assertIsNotNone(team.choose_orchestrator(with_claude(fable_weekly=20), suffixed)[0])
+
     def test_unknown_claude_usage_needs_the_user_unless_allowed(self):
         current = {**pools(), 'claude': team._pool(error='orca failed')}
         row, notes = team.choose_orchestrator(current, self.SONNET)
@@ -342,6 +348,7 @@ class OrchestratorTests(unittest.TestCase):
 
     def test_session_model_must_be_a_full_claude_model_id(self):
         self.assertEqual(team.parse_session_model(self.FABLE), self.FABLE)
+        self.assertEqual(team.parse_session_model('claude-fable-5-2[1m]'), 'claude-fable-5-2[1m]')
         for bad in ('fable', 'sonnet', 'claude-', 'claude', 'gpt-6.2-sol', '', 'claude-fable 5'):
             with self.subTest(bad=bad), self.assertRaisesRegex(Exception, 'full Claude model ID'):
                 team.parse_session_model(bad)

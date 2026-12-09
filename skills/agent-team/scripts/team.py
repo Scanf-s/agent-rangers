@@ -45,7 +45,7 @@ ROLES = {
 # The orchestrator is the main session. It is not a worker role, so it is not in ROLES.
 ORCHESTRATE = 'orchestrate'
 FABLE_PREFIX = 'claude-fable-'
-SESSION_MODEL = re.compile(r'claude-[A-Za-z0-9._-]+')
+SESSION_MODEL = re.compile(r'claude-\S+')
 
 CLIS = ('agy', 'claude', 'codex')
 POOL_NAMES = ('claude', 'codex', 'agy-gemini', 'agy-claude')
@@ -62,7 +62,7 @@ FENCE = re.compile(r'^ {0,3}(`{3,}|~{3,})(.*)$')
 def _pool(session=None, weekly=None, plan=None, session_reset=None, weekly_reset=None, error=None, *,
           fable_weekly=None, fable_window=False, fable_weekly_reset=None, extra_usage=None,
           session_reset_at=None, weekly_reset_at=None) -> dict:
-    # fable_window tells "the source has no separate Fable window" (False) apart from
+    # fable_window tells "the source has no separate Fable window" (False, also for a null entry) apart from
     # "the window exists but its usage is not a valid number" (True with fable_weekly None).
     return {'session': session, 'weekly': weekly, 'plan': plan,
             'session_reset': session_reset, 'weekly_reset': weekly_reset, 'error': error,
@@ -127,7 +127,7 @@ def parse_orca(data) -> dict:
         pools[name] = _pool(
             _percent(session.get('usedPercent')), _percent(weekly.get('usedPercent')), _text(entry.get('planType')),
             _text(session.get('resetDescription')), _text(weekly.get('resetDescription')),
-            fable_weekly=_percent(fable.get('usedPercent')), fable_window='fableWeekly' in entry,
+            fable_weekly=_percent(fable.get('usedPercent')), fable_window=entry.get('fableWeekly') is not None,
             fable_weekly_reset=_text(fable.get('resetDescription')),
             extra_usage=enabled if isinstance(enabled, bool) else None,
             session_reset_at=_utc_from_millis(session.get('resetsAt')),
