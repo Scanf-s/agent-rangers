@@ -30,7 +30,7 @@ python3 -I skills/agent-team/scripts/team.py models --session-model <your full m
 
 `--session-model` takes the full model ID, such as `claude-sonnet-5-5`. A short alias is refused.
 
-You can choose the model for one worker. Tell the orchestrator the agent and model, and it passes `--agent` and `--model` to `start`. You can also name `--effort`, except for Antigravity, whose model ID carries the level. The model's pool must still be below 90% in both windows (and the Fable weekly window for `claude-fable-` models on Claude). The choice applies to that worker only.
+You can choose the model for one worker. Tell the orchestrator the agent and the model, and it passes `--agent` and `--model` to `start`. You can also name an effort, and the orchestrator passes `--effort`, except for Antigravity, whose model ID carries the level. The model's pool must still be below 90% in both windows (and the Fable weekly window for `claude-fable-` models on Claude). The choice applies to that worker only.
 
 ## Check the setup
 

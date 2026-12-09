@@ -268,7 +268,7 @@ def _uses_fable(pool_name: str, model: str) -> bool:
 def choose(pools: dict, allow_unknown: bool = False, chosen: dict | None = None) -> tuple[dict, list[str]]:
     """Return the selected candidate per worker role (None means ask the user) and notes.
 
-    `chosen` maps a role to the candidate the user picked, replacing that role's table candidates.
+    `chosen` maps a role to the candidate that the user picked, replacing that role's table candidates.
     """
     selected = {}
     notes = pool_notes(pools)
@@ -568,7 +568,7 @@ def init_run(run_dir: Path, session_model: str, orca_run: str, pools: dict,
 
 
 def user_candidate(agent: str, model: str, effort: str | None) -> tuple:
-    """Return the candidate for a model the user chose, with its quota pool."""
+    """Return the candidate for a model that the user chose, with its quota pool."""
     if agent != 'antigravity':
         pool = agent
     elif model.startswith('gemini-'):
@@ -746,8 +746,8 @@ def main(argv: list[str] | None = None) -> int:
     start.add_argument('--session-model', type=parse_session_model, required=True)
     start.add_argument('--task', type=Path, help='Task file to build the spec from')
     start.add_argument('--round', type=_count, default=0, dest='round_number', metavar='N', help='Fix round, 0 for the first pass')
-    start.add_argument('--agent', choices=list(AGENT_CLIS), help='Agent for a model the user chose. Needs --model.')
-    start.add_argument('--model', type=_model_id, help='Model the user chose instead of the role table. Needs --agent.')
+    start.add_argument('--agent', choices=list(AGENT_CLIS), help='Agent for a model that the user chose. Needs --model.')
+    start.add_argument('--model', type=_model_id, help='Model that the user chose, instead of the role table. Needs --agent.')
     start.add_argument('--effort', choices=EFFORTS, help='Effort for the chosen model. Not for antigravity.')
     finish = commands.add_parser('finish', parents=[home], help='Record the end of one worker')
     finish.add_argument('run_dir', type=Path)
