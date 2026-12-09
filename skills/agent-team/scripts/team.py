@@ -7,9 +7,12 @@ import json
 import math
 import os
 import re
+import secrets
+import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -52,6 +55,17 @@ POOL_NAMES = ('claude', 'codex', 'agy-gemini', 'agy-claude')
 ROLE_FILES = ('common', 'implementer', 'reviewer', 'editor')
 
 SPEC_ROLES = ('implementer', 'reviewer', 'editor')
+WORKER_SPEC_ROLE = {'plan-review': 'reviewer', 'code-review': 'reviewer', 'implement': 'implementer', 'edit': 'editor'}
+AGENT_CLIS = {'codex': 'codex', 'claude': 'claude', 'antigravity': 'agy'}
+
+RUN_PARENT = 'agent-team'
+STATE_FILE = 'state.json'
+STATE_VERSION = 1
+FINISH_OUTCOMES = ('done', 'quota', 'failed')
+SNAPSHOT_FIELDS = ('session', 'weekly', 'fable_weekly', 'session_reset_at', 'weekly_reset_at')
+# A record line holds only labels and numbers: no path, no error text, and no task text.
+RECORD_FIELDS = ('run_id', 'worker', 'role', 'round', 'agent', 'model', 'effort', 'pool', 'plan', 'session_model',
+                 'started_at', 'finished_at', 'outcome', 'findings', 'accepted', 'rejected', 'before', 'after')
 REQUIRED_SECTIONS = ('## Goal', '## Context', '## Scope', '## Verify', '## Deliverable')
 BANNED_CHARACTERS = {'\u2014': 'an em dash', '\u00b7': 'a middle dot'}
 INLINE_CODE = re.compile(r'`[^`\n]*`')
@@ -405,6 +419,198 @@ def build_spec(role: str, task_text: str) -> str:
     return '\n'.join(part.rstrip('\n') + '\n' for part in parts)
 
 
+class RunError(Exception):
+    """A refused action. The message says why, and the exit code is 1."""
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def records_path(home: Path) -> Path:
+    return home / '.local' / 'state' / 'agent-rangers' / 'runs.jsonl'
+
+
+def _run_path(run_dir: Path, existing: bool = True) -> Path:
+    """Accept only a path inside a directory named `agent-team`. An existing run must not be a symbolic link."""
+    path = Path(os.path.abspath(run_dir))
+    if path.parent.name != RUN_PARENT:
+        raise RunError(f'The run directory must be inside a directory named "{RUN_PARENT}": {run_dir}')
+    if existing and path.is_symlink():
+        raise RunError(f'The run directory is a symbolic link: {run_dir}')
+    return path
+
+
+def read_state(path: Path) -> dict:
+    try:
+        state = json.loads((path / STATE_FILE).read_text(encoding='utf-8'))
+    except (OSError, ValueError) as error:
+        raise RunError(f'{path / STATE_FILE} cannot be read: {error}')
+    workers = state.get('workers') if isinstance(state, dict) else None
+    valid = (isinstance(workers, list) and state.get('version') == STATE_VERSION
+             and isinstance(state.get('run_id'), str) and state['run_id']
+             and all(isinstance(worker, dict) and isinstance(worker.get('worker'), int) for worker in workers))
+    if not valid:
+        raise RunError(f'{path / STATE_FILE} is not a valid state file')
+    return state
+
+
+def write_state(path: Path, state: dict) -> None:
+    """Replace state.json in one step, so a reader never sees half a file."""
+    handle, temp = tempfile.mkstemp(dir=path, prefix='.state-', suffix='.tmp')
+    try:
+        with os.fdopen(handle, 'w', encoding='utf-8') as out:
+            json.dump(state, out, indent=2)
+            out.write('\n')
+            out.flush()
+            os.fsync(out.fileno())
+        os.replace(temp, path / STATE_FILE)
+    except BaseException:
+        if os.path.exists(temp):
+            os.unlink(temp)
+        raise
+
+
+def snapshot(pools: dict) -> dict:
+    result = {}
+    for name in POOL_NAMES:
+        pool = pools.get(name) or _pool(error='missing')
+        result[name] = {key: pool[key] for key in SNAPSHOT_FIELDS}
+    return result
+
+
+def init_run(run_dir: Path, session_model: str, orca_run: str, pools: dict,
+             allow_unknown: bool = False) -> tuple[int, str]:
+    """Create a run directory with state.json. Return (exit code, text)."""
+    path = _run_path(run_dir, existing=False)
+    if os.path.lexists(path):
+        raise RunError(f'{run_dir} already exists. A new run needs a new directory name.')
+    selected, notes = choose_all(pools, session_model, allow_unknown)
+    table = format_models(pools, selected, notes)
+    if selected[ORCHESTRATE] is None:
+        return 3, table
+    path.mkdir(parents=True)
+    state = {'version': STATE_VERSION, 'run_id': secrets.token_hex(6), 'orca_run': orca_run,
+             'started_at': _utc_now(), 'workers': []}
+    write_state(path, state)
+    return 0, f"Run ID: {state['run_id']}\n\n{table}"
+
+
+def start_run(run_dir: Path, role: str, session_model: str, pools: dict, task: Path | None = None,
+              round_number: int = 0, allow_unknown: bool = False, find=None) -> tuple[int, str]:
+    """Pick the model for one worker and record it in state.json. Return (exit code, text)."""
+    if role not in ROLES:
+        raise RunError(f'Unknown role {role!r}. Choose from: {", ".join(ROLES)}')
+    path = _run_path(run_dir)
+    state = read_state(path)
+    selected, notes = choose_all(pools, session_model, allow_unknown)
+    if selected[ORCHESTRATE] is None or selected[role] is None:
+        return 3, format_models(pools, selected, notes)
+    choice = selected[role]
+    find = find or shutil.which
+    needed = (('orca', os.environ.get('ORCA_CLI_COMMAND') or 'orca'), (AGENT_CLIS[choice['agent']],) * 2)
+    missing = [name for name, command in needed if not find(command)]
+    if missing:
+        raise RunError(f'Not found on PATH: {", ".join(missing)}')
+    number = max((worker['worker'] for worker in state['workers']), default=0) + 1
+    spec_path = None
+    if task is not None:
+        try:
+            text = build_spec(WORKER_SPEC_ROLE[role], task.read_text(encoding='utf-8'))
+        except OSError as error:
+            raise RunError(f'The task file cannot be read: {error}')
+        except ValueError as error:
+            raise RunError(str(error))
+        spec_path = path / f'worker-{number}.spec.md'
+        spec_path.write_text(text, encoding='utf-8')
+    state['workers'].append({
+        'worker': number, 'role': role, 'round': round_number, 'agent': choice['agent'], 'model': choice['model'],
+        'effort': choice['effort'], 'pool': choice['pool'], 'plan': pools[choice['pool']]['plan'],
+        'session_model': session_model, 'started_at': _utc_now(), 'finished_at': None, 'outcome': None,
+        'findings': None, 'accepted': None, 'rejected': None, 'before': snapshot(pools), 'after': None})
+    write_state(path, state)
+    lines = [f'Worker {number}: {role}', f"Agent: {choice['agent']}", f"Model: {choice['model']}",
+             f"Effort: {choice['effort'] or '-'}"]
+    if notes:
+        lines += ['Notes:'] + [f'- {note}' for note in notes]
+    if spec_path:
+        command = (f"orca orchestration worker-start --environment local --spec-file {shlex.quote(str(spec_path))} "
+                   f"--task-title \"worker-{number} {role}\" --worktree current --agent {choice['agent']} "
+                   f"--model {choice['model']}")
+        if choice['effort']:
+            command += f" --effort {choice['effort']}"
+        lines += [f'Spec: {spec_path}', 'Command:', command]
+    return 0, '\n'.join(lines)
+
+
+def _record(state: dict, worker: dict) -> dict:
+    return {field: state['run_id'] if field == 'run_id' else worker.get(field) for field in RECORD_FIELDS}
+
+
+def append_record(records: Path, record: dict) -> bool:
+    """Append one line unless the file already has a line for this run and worker. Return whether it wrote."""
+    records.parent.mkdir(parents=True, exist_ok=True)
+    data = records.read_bytes() if records.exists() else b''
+    for line in data.decode('utf-8', errors='replace').splitlines():
+        try:
+            old = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(old, dict) and (old.get('run_id'), old.get('worker')) == (record['run_id'], record['worker']):
+            return False
+    # A half-written last line must not join the new line.
+    prefix = '\n' if data and not data.endswith(b'\n') else ''
+    with open(records, 'a', encoding='utf-8') as out:
+        out.write(prefix + json.dumps(record) + '\n')
+    return True
+
+
+def _save_finish(worker: dict, outcome: str, pools: dict, counts: tuple = (None, None, None)) -> None:
+    worker.update(finished_at=_utc_now(), outcome=outcome, after=snapshot(pools),
+                  findings=counts[0], accepted=counts[1], rejected=counts[2])
+
+
+def finish_run(run_dir: Path, number: int, outcome: str, pools: dict, records: Path,
+               counts: tuple = (None, None, None)) -> tuple[int, str]:
+    """Save the end of one worker in state.json, then append its record line."""
+    path = _run_path(run_dir)
+    state = read_state(path)
+    worker = next((item for item in state['workers'] if item['worker'] == number), None)
+    if worker is None:
+        raise RunError(f'Worker {number} is not in this run')
+    if worker['outcome'] is None:
+        _save_finish(worker, outcome, pools, counts)
+        write_state(path, state)
+    elif worker['outcome'] != outcome:
+        raise RunError(f"Worker {number} already finished with the outcome {worker['outcome']}")
+    written = append_record(records, _record(state, worker))
+    return 0, f"Worker {number} finished with the outcome {worker['outcome']}. " + (
+        'The record line is written.' if written else 'The record line was already there.')
+
+
+def close_run(run_dir: Path, abandon: bool, pools: dict, records: Path) -> tuple[int, str]:
+    """Make sure that every worker has a record line, then delete the run directory."""
+    path = _run_path(run_dir)
+    state = read_state(path)
+    unfinished = [worker for worker in state['workers'] if worker['outcome'] is None]
+    if unfinished and not abandon:
+        numbers = ', '.join(str(worker['worker']) for worker in unfinished)
+        raise RunError(f'These workers are not finished: {numbers}. Run finish for each one, or use --abandon.')
+    for worker in unfinished:
+        _save_finish(worker, 'abandoned', pools)
+    if unfinished:
+        write_state(path, state)
+    written = sum(append_record(records, _record(state, worker)) for worker in state['workers'])
+    shutil.rmtree(path)
+    return 0, f"Run {state['run_id']} closed: {written} new record lines, directory deleted."
+
+
+def _count(value: str) -> int:
+    if not (value.isascii() and value.isdigit()):
+        raise argparse.ArgumentTypeError(f'{value!r} is not a whole number of 0 or more')
+    return int(value)
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
@@ -420,6 +626,31 @@ def main(argv: list[str] | None = None) -> int:
     spec.add_argument('role', choices=SPEC_ROLES)
     spec.add_argument('task', type=Path, help='Markdown task file')
     spec.add_argument('out', type=Path, help='Spec file to write')
+    home = argparse.ArgumentParser(add_help=False)
+    home.add_argument('--home', type=Path, default=None, help=argparse.SUPPRESS)
+    allow = argparse.ArgumentParser(add_help=False)
+    allow.add_argument('--allow-unknown', action='store_true',
+                       help='Continue when usage is unknown. Use it only when the user allows it.')
+    init = commands.add_parser('init', parents=[home, allow], help='Create a run directory with state.json')
+    init.add_argument('run_dir', type=Path)
+    init.add_argument('--session-model', type=parse_session_model, required=True)
+    init.add_argument('--orca-run', required=True, help='ID of the Orca run')
+    start = commands.add_parser('start', parents=[home, allow], help='Pick a model for one worker and record it')
+    start.add_argument('run_dir', type=Path)
+    start.add_argument('role', choices=list(ROLES))
+    start.add_argument('--session-model', type=parse_session_model, required=True)
+    start.add_argument('--task', type=Path, help='Task file to build the spec from')
+    start.add_argument('--round', type=_count, default=0, dest='round_number', metavar='N', help='Fix round, 0 for the first pass')
+    finish = commands.add_parser('finish', parents=[home], help='Record the end of one worker')
+    finish.add_argument('run_dir', type=Path)
+    finish.add_argument('worker', type=int)
+    finish.add_argument('--outcome', choices=FINISH_OUTCOMES, required=True)
+    finish.add_argument('--findings', type=_count)
+    finish.add_argument('--accepted', type=_count)
+    finish.add_argument('--rejected', type=_count)
+    close = commands.add_parser('close', parents=[home], help='Write the missing records and delete the run directory')
+    close.add_argument('run_dir', type=Path)
+    close.add_argument('--abandon', action='store_true', help='Finish the unfinished workers as abandoned')
     args = parser.parse_args(argv)
 
     if args.command == 'models':
@@ -436,6 +667,25 @@ def main(argv: list[str] | None = None) -> int:
         for passed, line in results:
             print(f"{'ok  ' if passed else 'FAIL'}  {line}")
         return 0 if all(passed for passed, _ in results) else 1
+
+    if args.command in ('init', 'start', 'finish', 'close'):
+        records = records_path(args.home or Path.home())
+        try:
+            if args.command == 'init':
+                code, text = init_run(args.run_dir, args.session_model, args.orca_run, read_pools(), args.allow_unknown)
+            elif args.command == 'start':
+                code, text = start_run(args.run_dir, args.role, args.session_model, read_pools(), args.task,
+                                       args.round_number, args.allow_unknown)
+            elif args.command == 'finish':
+                code, text = finish_run(args.run_dir, args.worker, args.outcome, read_pools(), records,
+                                        (args.findings, args.accepted, args.rejected))
+            else:
+                code, text = close_run(args.run_dir, args.abandon, read_pools(), records)
+        except (RunError, OSError) as error:
+            print(error, file=sys.stderr)
+            return 1
+        print(text)
+        return code
 
     try:
         text = build_spec(args.role, args.task.read_text(encoding='utf-8'))

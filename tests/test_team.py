@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import shutil
 import tempfile
 import unittest
 from unittest import mock
@@ -466,6 +467,393 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertEqual([line for line in lines if line.startswith('FAIL')],
                          ['FAIL  cli agy: not found on PATH', 'FAIL  pool codex: orca failed'])
+
+
+ALL_FOUND = lambda command: command
+
+
+class RunTestCase(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.run_dir = self.root / 'agent-team' / 'run-1'
+        self.records = self.root / 'home' / '.local' / 'state' / 'agent-rangers' / 'runs.jsonl'
+        self.task = self.root / 'task.md'
+        self.task.write_text(TASK, encoding='utf-8')
+
+    def init(self, current=None):
+        code, text = team.init_run(self.run_dir, 'claude-sonnet-5-5', 'run_trial', current or pools())
+        self.assertEqual(code, 0, text)
+
+    def start(self, role='edit', current=None, **options):
+        options.setdefault('find', ALL_FOUND)
+        return team.start_run(self.run_dir, role, 'claude-sonnet-5-5', current or pools(), **options)
+
+    def finish(self, number, outcome='done', current=None, **counts):
+        return team.finish_run(self.run_dir, number, outcome, current or pools(), self.records,
+                               (counts.get('findings'), counts.get('accepted'), counts.get('rejected')))
+
+    def state(self):
+        return json.loads((self.run_dir / 'state.json').read_text(encoding='utf-8'))
+
+    def lines(self):
+        return [json.loads(line) for line in self.records.read_text(encoding='utf-8').splitlines()]
+
+
+class InitTests(RunTestCase):
+    def test_creates_state_json_and_prints_the_run_id_and_table(self):
+        code, text = team.init_run(self.run_dir, 'claude-sonnet-5-5', 'run_trial', pools())
+        state = self.state()
+        self.assertEqual(code, 0)
+        self.assertRegex(state['run_id'], '^[0-9a-f]{12}$')
+        self.assertEqual((state['version'], state['orca_run'], state['workers']), (1, 'run_trial', []))
+        self.assertRegex(state['started_at'], r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$')
+        self.assertIn(f"Run ID: {state['run_id']}", text)
+        self.assertIn('orchestrate', text)
+        self.assertFalse(self.records.exists())
+
+    def test_refuses_an_existing_directory_file_or_link(self):
+        parent = self.run_dir.parent
+        parent.mkdir()
+        (parent / 'a-directory').mkdir()
+        (parent / 'a-file').write_text('x', encoding='utf-8')
+        (parent / 'a-link').symlink_to(self.root)
+        (parent / 'a-dangling-link').symlink_to(self.root / 'nowhere')
+        for name in ('a-directory', 'a-file', 'a-link', 'a-dangling-link'):
+            with self.subTest(name=name), self.assertRaisesRegex(team.RunError, 'already exists'):
+                team.init_run(parent / name, 'claude-sonnet-5-5', 'run_trial', pools())
+        self.assertEqual(os.listdir(parent / 'a-directory'), [])
+
+    def test_refuses_a_parent_with_another_name(self):
+        with self.assertRaisesRegex(team.RunError, 'named "agent-team"'):
+            team.init_run(self.root / 'other' / 'run-1', 'claude-sonnet-5-5', 'run_trial', pools())
+        self.assertFalse((self.root / 'other').exists())
+
+    def test_refuses_a_symbolic_link_for_the_other_commands(self):
+        self.init()
+        link = self.root / 'agent-team' / 'link'
+        link.symlink_to(self.run_dir)
+        for call in (lambda: team.start_run(link, 'edit', 'claude-sonnet-5-5', pools(), find=ALL_FOUND),
+                     lambda: team.finish_run(link, 1, 'done', pools(), self.records),
+                     lambda: team.close_run(link, False, pools(), self.records)):
+            with self.assertRaisesRegex(team.RunError, 'symbolic link'):
+                call()
+        self.assertTrue((self.run_dir / 'state.json').exists())
+
+    def test_creates_nothing_when_the_orchestrator_needs_the_user(self):
+        code, text = team.init_run(self.run_dir, 'claude-sonnet-5-5', 'run_trial', pools(claude=(95, 10)))
+        self.assertEqual(code, 3)
+        self.assertIn('ASK USER', text)
+        self.assertFalse(self.run_dir.parent.exists())
+
+    def test_allow_unknown_lets_an_unknown_claude_pool_start_a_run(self):
+        current = {**pools(), 'claude': team._pool(error='orca failed')}
+        self.assertEqual(team.init_run(self.run_dir, 'claude-sonnet-5-5', 'run_trial', current)[0], 3)
+        self.assertEqual(team.init_run(self.run_dir, 'claude-sonnet-5-5', 'run_trial', current, True)[0], 0)
+
+
+class StartTests(RunTestCase):
+    def test_adds_numbered_workers_with_the_selection_and_the_usage_before(self):
+        self.init()
+        code, text = self.start('implement', pools(claude=(11, 22)), round_number=1)
+        self.start('edit')
+        first, second = self.state()['workers']
+        self.assertEqual(code, 0)
+        self.assertEqual((first['worker'], first['role'], first['round'], first['agent'], first['model'], first['effort'], first['pool']),
+                         (1, 'implement', 1, 'claude', 'claude-sonnet-5-5', 'high', 'claude'))
+        self.assertEqual((second['worker'], second['round'], second['pool']), (2, 0, 'agy-gemini'))
+        self.assertEqual(first['session_model'], 'claude-sonnet-5-5')
+        self.assertEqual(sorted(first['before']), ['agy-claude', 'agy-gemini', 'claude', 'codex'])
+        self.assertEqual(first['before']['claude']['session'], 11)
+        self.assertEqual(sorted(first['before']['claude']), sorted(team.SNAPSHOT_FIELDS))
+        self.assertEqual((first['outcome'], first['finished_at'], first['after']), (None, None, None))
+        self.assertIn('Worker 1: implement', text)
+
+    def test_stores_the_plan_label_of_the_pool(self):
+        self.init()
+        current = {**pools(), 'agy-gemini': team._pool(10, 10), 'codex': team._pool(10, 10, 'plus')}
+        self.start('code-review', current)
+        self.assertEqual(self.state()['workers'][0]['plan'], 'plus')
+
+    def test_with_a_task_it_writes_the_spec_and_prints_the_worker_start_command(self):
+        self.init()
+        _, text = self.start('implement', task=self.task)
+        spec = self.run_dir / 'worker-1.spec.md'
+        self.assertEqual(spec.read_text(encoding='utf-8'), team.build_spec('implementer', TASK))
+        self.assertIn(f'--spec-file {spec} --task-title "worker-1 implement" --worktree current --agent claude '
+                      '--model claude-sonnet-5-5 --effort high', text)
+        _, text = self.start('edit', task=self.task)
+        self.assertTrue(text.rstrip().endswith('--agent antigravity --model gemini-4-neon-medium'))
+        self.assertNotIn('--effort', text)
+        self.assertIn('worker-2.spec.md', text)
+
+    def test_reviewer_roles_use_the_reviewer_rules(self):
+        self.init()
+        self.start('plan-review', task=self.task)
+        self.assertIn('# Role: reviewer', (self.run_dir / 'worker-1.spec.md').read_text(encoding='utf-8'))
+
+    def test_without_a_task_it_prints_no_command(self):
+        self.init()
+        self.assertNotIn('worker-start', self.start('edit')[1])
+        self.assertEqual(len(list(self.run_dir.glob('worker-*'))), 0)
+
+    def test_a_task_that_spec_refuses_records_nothing(self):
+        self.init()
+        self.task.write_text(TASK.replace('## Verify', '## Checks'), encoding='utf-8')
+        with self.assertRaisesRegex(team.RunError, 'missing section "## Verify"'):
+            self.start('edit', task=self.task)
+        with self.assertRaisesRegex(team.RunError, 'task file cannot be read'):
+            self.start('edit', task=self.root / 'missing.md')
+        self.assertEqual(self.state()['workers'], [])
+        self.assertEqual(list(self.run_dir.glob('worker-*')), [])
+
+    def test_a_role_or_orchestrator_that_needs_the_user_records_nothing(self):
+        self.init()
+        for current in (pools(agy_gemini=(95, 10)), pools(claude=(95, 10))):
+            code, text = self.start('edit', current)
+            self.assertEqual(code, 3)
+            self.assertIn('ASK USER', text)
+        self.assertEqual(self.state()['workers'], [])
+
+    def test_unknown_usage_needs_the_flag(self):
+        self.init()
+        current = {**pools(), 'agy-gemini': team._pool(error='agy failed')}
+        self.assertEqual(self.start('edit', current)[0], 3)
+        self.assertEqual(self.start('edit', current, allow_unknown=True)[0], 0)
+
+    def test_a_missing_cli_records_nothing(self):
+        self.init()
+        with self.assertRaisesRegex(team.RunError, 'Not found on PATH: agy'):
+            self.start('edit', find=lambda command: None if command == 'agy' else command)
+        with mock.patch.dict(os.environ, {'ORCA_CLI_COMMAND': 'other-orca'}), \
+                self.assertRaisesRegex(team.RunError, 'Not found on PATH: orca'):
+            self.start('edit', find=lambda command: None if command == 'other-orca' else command)
+        self.assertEqual(self.state()['workers'], [])
+
+    def test_the_agent_cli_depends_on_the_agent(self):
+        self.init()
+        asked = []
+        self.start('edit', find=lambda command: asked.append(command) or command)
+        self.start('plan-review', find=lambda command: asked.append(command) or command)
+        self.assertEqual(asked, ['orca', 'agy', 'orca', 'codex'])
+
+    def test_refuses_orchestrate_and_a_directory_without_state(self):
+        self.init()
+        with self.assertRaisesRegex(team.RunError, 'Unknown role'):
+            self.start('orchestrate')
+        (self.run_dir / 'state.json').unlink()
+        with self.assertRaisesRegex(team.RunError, 'cannot be read'):
+            self.start('edit')
+
+
+class FinishTests(RunTestCase):
+    def test_saves_the_end_in_state_and_appends_one_exact_record_line(self):
+        self.init()
+        self.start('code-review', pools(codex=(30, 40)))
+        code, _ = self.finish(1, 'done', pools(codex=(35, 41)), findings=4, accepted=3, rejected=1)
+        worker = self.state()['workers'][0]
+        (record,) = self.lines()
+        self.assertEqual(code, 0)
+        self.assertEqual((worker['outcome'], worker['findings']), ('done', 4))
+        self.assertEqual(list(record), list(team.RECORD_FIELDS))
+        self.assertEqual((record['run_id'], record['worker'], record['role'], record['round'], record['agent'],
+                          record['model'], record['effort'], record['pool'], record['plan'], record['session_model']),
+                         (self.state()['run_id'], 1, 'code-review', 0, 'codex', 'gpt-6.2-sol', 'high', 'codex', None,
+                          'claude-sonnet-5-5'))
+        self.assertEqual((record['outcome'], record['findings'], record['accepted'], record['rejected']), ('done', 4, 3, 1))
+        self.assertEqual((record['before']['codex']['session'], record['after']['codex']['session']), (30, 35))
+        self.assertEqual(sorted(record['after']['claude']), sorted(team.SNAPSHOT_FIELDS))
+        for key in ('started_at', 'finished_at'):
+            self.assertRegex(record[key], r'^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$')
+        self.assertNotIn(str(self.root), self.records.read_text(encoding='utf-8'))
+
+    def test_two_workers_that_finish_in_reverse_order_get_the_right_records(self):
+        self.init()
+        self.start('edit', pools(agy_gemini=(1, 1)))
+        self.start('code-review', pools(codex=(2, 2)))
+        self.finish(2, 'quota', pools(codex=(50, 50)))
+        self.finish(1, 'done', pools(agy_gemini=(9, 9)))
+        second, first = self.lines()
+        self.assertEqual((second['worker'], second['outcome'], second['before']['codex']['session'],
+                          second['after']['codex']['session']), (2, 'quota', 2, 50))
+        self.assertEqual((first['worker'], first['outcome'], first['before']['agy-gemini']['session'],
+                          first['after']['agy-gemini']['session']), (1, 'done', 1, 9))
+
+    def test_a_repeated_finish_writes_no_second_line_and_keeps_the_first_end(self):
+        self.init()
+        self.start('edit')
+        self.finish(1, 'done', pools(agy_gemini=(9, 9)), findings=2)
+        first = self.state()['workers'][0]
+        code, text = self.finish(1, 'done', pools(agy_gemini=(70, 70)))
+        self.assertEqual(code, 0)
+        self.assertIn('already there', text)
+        self.assertEqual(len(self.lines()), 1)
+        self.assertEqual(self.state()['workers'][0], first)
+
+    def test_a_repeated_finish_writes_the_line_that_a_crash_left_out(self):
+        self.init()
+        self.start('edit')
+        self.finish(1)
+        self.records.unlink()
+        self.finish(1)
+        self.assertEqual(len(self.lines()), 1)
+
+    def test_a_different_outcome_or_an_unknown_worker_is_refused(self):
+        self.init()
+        self.start('edit')
+        self.finish(1, 'done')
+        with self.assertRaisesRegex(team.RunError, 'already finished with the outcome done'):
+            self.finish(1, 'failed')
+        with self.assertRaisesRegex(team.RunError, 'Worker 7 is not in this run'):
+            self.finish(7)
+        self.assertEqual(len(self.lines()), 1)
+
+    def test_a_half_written_last_line_does_not_damage_the_new_line(self):
+        self.init()
+        self.start('edit')
+        self.records.parent.mkdir(parents=True)
+        self.records.write_text('{"run_id": "old", "wor', encoding='utf-8')
+        self.finish(1)
+        lines = self.records.read_text(encoding='utf-8').splitlines()
+        self.assertEqual(len(lines), 2)
+        self.assertEqual(json.loads(lines[1])['worker'], 1)
+
+    def test_a_complete_last_line_gets_no_blank_line(self):
+        self.init()
+        self.start('edit')
+        self.records.parent.mkdir(parents=True)
+        self.records.write_text('{"run_id": "old", "worker": 1}\n', encoding='utf-8')
+        self.finish(1)
+        self.assertEqual(len(self.records.read_text(encoding='utf-8').splitlines()), 2)
+
+    def test_a_line_of_another_run_with_the_same_worker_number_does_not_hide_the_new_line(self):
+        self.init()
+        self.start('edit')
+        self.records.parent.mkdir(parents=True)
+        self.records.write_text('{"run_id": "other", "worker": 1}\n', encoding='utf-8')
+        self.finish(1)
+        self.assertEqual(len(self.lines()), 2)
+
+
+class CloseTests(RunTestCase):
+    def test_refuses_unfinished_workers_and_keeps_the_directory(self):
+        self.init()
+        self.start('edit')
+        self.start('edit')
+        self.start('edit')
+        self.finish(2)
+        with self.assertRaisesRegex(team.RunError, 'not finished: 1, 3'):
+            team.close_run(self.run_dir, False, pools(), self.records)
+        self.assertTrue(self.run_dir.exists())
+
+    def test_abandon_records_the_unfinished_workers_and_deletes_the_directory(self):
+        self.init()
+        self.start('edit', pools(agy_gemini=(1, 1)))
+        self.start('edit')
+        self.finish(2, 'failed')
+        code, _ = team.close_run(self.run_dir, True, pools(agy_gemini=(8, 8)), self.records)
+        self.assertEqual(code, 0)
+        self.assertFalse(self.run_dir.exists())
+        by_worker = {line['worker']: line for line in self.lines()}
+        self.assertEqual((by_worker[1]['outcome'], by_worker[2]['outcome']), ('abandoned', 'failed'))
+        self.assertEqual((by_worker[1]['before']['agy-gemini']['session'], by_worker[1]['after']['agy-gemini']['session']), (1, 8))
+
+    def test_writes_the_record_lines_that_are_missing_and_no_more(self):
+        self.init()
+        self.start('edit')
+        self.start('edit')
+        self.finish(1)
+        self.finish(2)
+        self.records.write_text(self.records.read_text(encoding='utf-8').splitlines()[0] + '\n', encoding='utf-8')
+        team.close_run(self.run_dir, False, pools(), self.records)
+        self.assertEqual(sorted(line['worker'] for line in self.lines()), [1, 2])
+        self.assertFalse(self.run_dir.exists())
+
+    def test_a_run_without_workers_closes_and_writes_no_file(self):
+        self.init()
+        team.close_run(self.run_dir, False, pools(), self.records)
+        self.assertFalse(self.run_dir.exists())
+        self.assertFalse(self.records.exists())
+
+    def test_refuses_a_directory_without_a_valid_state_file(self):
+        bad_states = (None, 'not json', '[]', '{"version": 1}', '{"version": 1, "run_id": "", "workers": []}',
+                      '{"version": 1, "run_id": "abc"}', '{"version": 1, "run_id": "abc", "workers": [1]}',
+                      '{"version": 2, "run_id": "abc", "workers": []}')
+        for text in bad_states:
+            with self.subTest(text=text):
+                self.run_dir.mkdir(parents=True, exist_ok=True)
+                (self.run_dir / 'keep.txt').write_text('x', encoding='utf-8')
+                state = self.run_dir / 'state.json'
+                if state.exists():
+                    state.unlink()
+                if text is not None:
+                    state.write_text(text, encoding='utf-8')
+                with self.assertRaises(team.RunError):
+                    team.close_run(self.run_dir, True, pools(), self.records)
+                self.assertTrue((self.run_dir / 'keep.txt').exists())
+
+    def test_refuses_a_parent_with_another_name(self):
+        other = self.root / 'other' / 'run-1'
+        other.mkdir(parents=True)
+        (other / 'state.json').write_text('{"version": 1, "run_id": "abc", "workers": []}', encoding='utf-8')
+        with self.assertRaisesRegex(team.RunError, 'named "agent-team"'):
+            team.close_run(other, True, pools(), self.records)
+        self.assertTrue(other.exists())
+
+
+class StateFileTests(RunTestCase):
+    def test_write_leaves_only_state_json_and_replaces_the_old_file(self):
+        self.init()
+        state = self.state()
+        state['orca_run'] = 'changed'
+        team.write_state(self.run_dir, state)
+        self.assertEqual(os.listdir(self.run_dir), ['state.json'])
+        self.assertEqual(self.state()['orca_run'], 'changed')
+
+    def test_a_failed_write_keeps_the_old_state(self):
+        self.init()
+        before = (self.run_dir / 'state.json').read_text(encoding='utf-8')
+        with mock.patch.object(team.json, 'dump', side_effect=OSError('disk full')), self.assertRaises(OSError):
+            team.write_state(self.run_dir, {'version': 1})
+        self.assertEqual((self.run_dir / 'state.json').read_text(encoding='utf-8'), before)
+        self.assertEqual(os.listdir(self.run_dir), ['state.json'])
+
+
+class RunCommandTests(RunTestCase):
+    def call(self, *argv, current=None):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(team, 'read_pools', return_value=current or pools()), \
+                mock.patch.object(team.shutil, 'which', side_effect=lambda command: command), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = team.main([argv[0], *argv[1:], '--home', str(self.root / 'home')])
+            except SystemExit as exit:
+                code = exit.code
+        return code, out.getvalue(), err.getvalue()
+
+    def test_a_whole_run_through_the_commands(self):
+        run = str(self.run_dir)
+        self.assertEqual(self.call('init', run, '--session-model', 'claude-sonnet-5-5', '--orca-run', 'run_trial')[0], 0)
+        code, out, _ = self.call('start', run, 'edit', '--session-model', 'claude-sonnet-5-5', '--task', str(self.task))
+        self.assertEqual(code, 0)
+        self.assertIn('orca orchestration worker-start', out)
+        self.assertEqual(self.call('finish', run, '1', '--outcome', 'done', '--findings', '2')[0], 0)
+        self.assertEqual(self.call('finish', run, '1', '--outcome', 'done')[0], 0)
+        self.assertEqual(len(self.lines()), 1)
+        self.assertEqual(self.call('close', run)[0], 0)
+        self.assertFalse(self.run_dir.exists())
+
+    def test_exit_codes(self):
+        run = str(self.run_dir)
+        self.call('init', run, '--session-model', 'claude-sonnet-5-5', '--orca-run', 'run_trial')
+        self.assertEqual(self.call('init', run, '--session-model', 'claude-sonnet-5-5', '--orca-run', 'run_trial')[0], 1)
+        self.assertEqual(self.call('start', run, 'edit', '--session-model', 'claude-sonnet-5-5', current=pools(claude=(95, 1)))[0], 3)
+        self.assertEqual(self.call('start', run, 'orchestrate', '--session-model', 'claude-sonnet-5-5')[0], 2)
+        self.assertEqual(self.call('start', run, 'edit', '--session-model', 'fable')[0], 2)
+        self.assertEqual(self.call('start', run, 'edit', '--session-model', 'claude-sonnet-5-5', '--round', '-1')[0], 2)
+        self.assertEqual(self.call('finish', run, '9', '--outcome', 'done')[0], 1)
+        self.assertEqual(self.call('finish', run, '1', '--outcome', 'abandoned')[0], 2)
+        self.assertEqual(self.call('close', str(self.root / 'nowhere' / 'run'))[0], 1)
 
 
 class SpecTests(unittest.TestCase):
