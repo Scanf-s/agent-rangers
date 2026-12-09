@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import subprocess
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROLES_DIR = Path(__file__).resolve().parent.parent / 'roles'
@@ -47,19 +49,56 @@ INLINE_CODE = re.compile(r'`[^`\n]*`')
 FENCE = re.compile(r'^ {0,3}(`{3,}|~{3,})(.*)$')
 
 
-def _pool(session=None, weekly=None, plan=None, session_reset=None, weekly_reset=None, error=None) -> dict:
+def _pool(session=None, weekly=None, plan=None, session_reset=None, weekly_reset=None, error=None, *,
+          fable_weekly=None, fable_window=False, fable_weekly_reset=None, extra_usage=None,
+          session_reset_at=None, weekly_reset_at=None) -> dict:
+    # fable_window tells "the source has no separate Fable window" (False) apart from
+    # "the window exists but its usage is not a valid number" (True with fable_weekly None).
     return {'session': session, 'weekly': weekly, 'plan': plan,
-            'session_reset': session_reset, 'weekly_reset': weekly_reset, 'error': error}
+            'session_reset': session_reset, 'weekly_reset': weekly_reset, 'error': error,
+            'fable_weekly': fable_weekly, 'fable_window': fable_window,
+            'fable_weekly_reset': fable_weekly_reset, 'extra_usage': extra_usage,
+            'session_reset_at': session_reset_at, 'weekly_reset_at': weekly_reset_at}
 
 
 def _dict(value) -> dict:
     return value if isinstance(value, dict) else {}
 
 
-def _percent(value) -> float | None:
+def _number(value) -> float | None:
+    """Return a finite number, or None for a boolean, a string, NaN, or infinity."""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return None
-    return float(value)
+    try:
+        number = float(value)
+    except OverflowError:
+        return None
+    return number if math.isfinite(number) else None
+
+
+def _percent(value) -> float | None:
+    """Return a used percent. A value above 100 is valid because extra usage can pass the limit."""
+    number = _number(value)
+    return number if number is not None and number >= 0 else None
+
+
+def _remaining_fraction(value) -> float | None:
+    number = _number(value)
+    return number if number is not None and number <= 1 else None
+
+
+def _text(value) -> str | None:
+    return value if isinstance(value, str) else None
+
+
+def _utc_from_millis(value) -> str | None:
+    number = _number(value)
+    if number is None or number < 0:
+        return None
+    try:
+        return datetime.fromtimestamp(number / 1000, tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+    except (OverflowError, OSError, ValueError):
+        return None
 
 
 def parse_orca(data) -> dict:
@@ -73,8 +112,16 @@ def parse_orca(data) -> dict:
             continue
         session = _dict(entry.get('session'))
         weekly = _dict(entry.get('weekly'))
-        pools[name] = _pool(_percent(session.get('usedPercent')), _percent(weekly.get('usedPercent')),
-                            entry.get('planType'), session.get('resetDescription'), weekly.get('resetDescription'))
+        fable = _dict(entry.get('fableWeekly'))
+        enabled = _dict(entry.get('extraUsage')).get('enabled')
+        pools[name] = _pool(
+            _percent(session.get('usedPercent')), _percent(weekly.get('usedPercent')), _text(entry.get('planType')),
+            _text(session.get('resetDescription')), _text(weekly.get('resetDescription')),
+            fable_weekly=_percent(fable.get('usedPercent')), fable_window='fableWeekly' in entry,
+            fable_weekly_reset=_text(fable.get('resetDescription')),
+            extra_usage=enabled if isinstance(enabled, bool) else None,
+            session_reset_at=_utc_from_millis(session.get('resetsAt')),
+            weekly_reset_at=_utc_from_millis(weekly.get('resetsAt')))
     return pools
 
 
@@ -92,11 +139,12 @@ def parse_agy(data) -> dict:
         buckets = _dict(group).get('buckets')
         for bucket in map(_dict, buckets if isinstance(buckets, list) else []):
             window = bucket.get('window')
-            remaining = _percent(bucket.get('remaining_fraction'))
+            remaining = _remaining_fraction(bucket.get('remaining_fraction'))
             if window in ('5h', 'weekly') and remaining is not None:
                 used[window] = (1 - remaining) * 100
-                resets[window] = bucket.get('reset_time')
-        pools[pool] = _pool(used.get('5h'), used.get('weekly'), None, resets.get('5h'), resets.get('weekly'))
+                resets[window] = _text(bucket.get('reset_time'))
+        pools[pool] = _pool(used.get('5h'), used.get('weekly'), None, resets.get('5h'), resets.get('weekly'),
+                            session_reset_at=resets.get('5h'), weekly_reset_at=resets.get('weekly'))
     for pool in ('agy-gemini', 'agy-claude'):
         pools.setdefault(pool, _pool(error='agy usage has no group for this pool'))
     return pools

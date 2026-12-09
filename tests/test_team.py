@@ -32,6 +32,28 @@ AGY_OUTPUT = {'command': {'name': 'usage', 'data': {'groups': [
         {'window': '5h', 'remaining_fraction': 1, 'reset_time': '1970-01-01T00:00:00Z'}]},
 ]}}}
 
+ORCA_CLAUDE_WITH_FABLE = {'result': {'rateLimits': {'claude': {
+    'status': 'ok', 'planType': 'pro',
+    'session': {'usedPercent': 60, 'windowMinutes': 300, 'resetsAt': 1796791800281, 'resetDescription': '1:50 PM'},
+    'weekly': {'usedPercent': 57, 'windowMinutes': 10080, 'resetsAt': 1796900400281, 'resetDescription': 'Thu 8:00 PM'},
+    'fableWeekly': {'usedPercent': 44, 'windowMinutes': 10080, 'resetsAt': 1796900400281,
+                    'resetDescription': 'Thu 8:00 PM'},
+    'extraUsage': {'enabled': True, 'disabledReason': None, 'spentPercent': 0, 'unit': 'currency'}}}}}
+
+
+def orca_claude(**changes):
+    """Return the Claude pool parsed from ORCA_CLAUDE_WITH_FABLE with some entry keys replaced."""
+    entry = {**ORCA_CLAUDE_WITH_FABLE['result']['rateLimits']['claude'], **changes}
+    return team.parse_orca({'result': {'rateLimits': {'claude': entry}}})['claude']
+
+
+def agy_gemini(**buckets):
+    """Return the Gemini pool parsed from remaining fractions given as five_h=... and weekly=..."""
+    data = [{'window': {'five_h': '5h'}.get(key, key), 'remaining_fraction': value, 'reset_time': '2026-12-09T07:08:08Z'}
+            for key, value in buckets.items()]
+    return team.parse_agy({'command': {'data': {'groups': [{'name': 'Gemini Models', 'buckets': data}]}}})['agy-gemini']
+
+
 TASK = ('## Goal\nFix it.\n\n## Context\nBranch `fix`, starting commit `abc123`.\n\n'
         '## Scope\n`a.py`\n\n## Verify\n`make test`\n\n## Deliverable\nThe report.\n')
 
@@ -80,6 +102,67 @@ class ParseTests(unittest.TestCase):
         odd_window = {'command': {'data': {'groups': [{'name': 'Gemini Models', 'buckets': [
             {'window': [], 'remaining_fraction': 0.5}, {'window': 'weekly', 'remaining_fraction': 0.5}]}]}}}
         self.assertEqual(team.parse_agy(odd_window)['agy-gemini']['weekly'], 50)
+
+    def test_invalid_orca_percent_becomes_unknown_and_the_other_window_stays(self):
+        for bad in (-1, float('nan'), float('inf'), -float('inf'), True, False, '50', None, 10 ** 400):
+            with self.subTest(bad=bad):
+                weekly_bad = orca_claude(session={'usedPercent': 60}, weekly={'usedPercent': bad})
+                self.assertEqual((weekly_bad['session'], weekly_bad['weekly']), (60, None))
+                session_bad = orca_claude(session={'usedPercent': bad}, weekly={'usedPercent': 57})
+                self.assertEqual((session_bad['session'], session_bad['weekly']), (None, 57))
+
+    def test_percent_above_100_stays_valid(self):
+        pool = orca_claude(session={'usedPercent': 130}, weekly={'usedPercent': 100})
+        self.assertEqual((pool['session'], pool['weekly']), (130, 100))
+
+    def test_invalid_agy_fraction_becomes_unknown_and_the_other_window_stays(self):
+        for bad in (1.5, 2, float('nan'), float('inf'), True, '0.5', None):
+            with self.subTest(bad=bad):
+                pool = agy_gemini(five_h=bad, weekly=0.25)
+                self.assertEqual((pool['session'], pool['weekly']), (None, 75))
+        self.assertEqual(agy_gemini(five_h=1, weekly=0.5)['session'], 0)
+        self.assertAlmostEqual(agy_gemini(five_h=-0.2, weekly=0)['session'], 120)
+
+    def test_reads_fable_window_extra_usage_and_reset_times(self):
+        pool = orca_claude()
+        self.assertEqual((pool['session'], pool['weekly'], pool['fable_weekly']), (60, 57, 44))
+        self.assertTrue(pool['fable_window'])
+        self.assertIs(pool['extra_usage'], True)
+        self.assertEqual((pool['session_reset_at'], pool['weekly_reset_at']), ('2026-12-09T04:50:00Z', '2026-12-10T11:00:00Z'))
+        self.assertEqual((pool['session_reset'], pool['weekly_reset']), ('1:50 PM', 'Thu 8:00 PM'))
+
+    def test_pool_tells_no_fable_window_from_a_fable_window_without_a_number(self):
+        entry = ORCA_CLAUDE_WITH_FABLE['result']['rateLimits']['claude']
+        without_window = team.parse_orca({'result': {'rateLimits': {'claude': {
+            key: value for key, value in entry.items() if key != 'fableWeekly'}}}})['claude']
+        self.assertEqual((without_window['fable_window'], without_window['fable_weekly']), (False, None))
+        for bad in ({'usedPercent': float('nan')}, {'usedPercent': -3}, {}, None, 'bad'):
+            with self.subTest(bad=bad):
+                pool = orca_claude(fableWeekly=bad)
+                self.assertEqual((pool['fable_window'], pool['fable_weekly']), (True, None))
+        self.assertFalse(team.parse_orca(ORCA_OUTPUT)['claude']['fable_window'])
+
+    def test_extra_usage_is_known_only_when_enabled_is_a_boolean(self):
+        self.assertIs(orca_claude(extraUsage={'enabled': False})['extra_usage'], False)
+        for bad in ({'enabled': 'yes'}, {'enabled': 1}, {}, None, []):
+            with self.subTest(bad=bad):
+                self.assertIsNone(orca_claude(extraUsage=bad)['extra_usage'])
+        self.assertIsNone(team.parse_agy(AGY_OUTPUT)['agy-gemini']['extra_usage'])
+
+    def test_invalid_reset_time_becomes_none(self):
+        for bad in (-1, float('nan'), float('inf'), True, '1796791800281', None, 10 ** 30):
+            with self.subTest(bad=bad):
+                pool = orca_claude(session={'usedPercent': 60, 'resetsAt': bad})
+                self.assertIsNone(pool['session_reset_at'])
+                self.assertEqual(pool['session'], 60)
+
+    def test_agy_reset_time_is_kept_as_given(self):
+        pool = team.parse_agy(AGY_OUTPUT)['agy-gemini']
+        self.assertEqual((pool['session_reset_at'], pool['weekly_reset_at']), ('2026-12-07T05:51:14Z', '2026-12-13T09:08:29Z'))
+        self.assertIsNone(agy_gemini(five_h=1)['weekly_reset_at'])
+        no_time = team.parse_agy({'command': {'data': {'groups': [{'name': 'Gemini Models', 'buckets': [
+            {'window': '5h', 'remaining_fraction': 1, 'reset_time': 5}]}]}}})['agy-gemini']
+        self.assertIsNone(no_time['session_reset_at'])
 
 
 class ChooseTests(unittest.TestCase):
