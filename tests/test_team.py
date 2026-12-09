@@ -1,8 +1,12 @@
 """Tests for model selection, spec building, and the repository's own documents."""
 
+import contextlib
 import importlib.util
+import io
+import json
 import re
 import unittest
+from unittest import mock
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
@@ -206,12 +210,184 @@ class ChooseTests(unittest.TestCase):
         self.assertEqual(team.exit_code(selected, 'edit'), 3)
         self.assertEqual(team.exit_code(selected), 3)
 
-    def test_unknown_usage_does_not_block_but_is_noted(self):
-        current = pools()
-        current['agy-gemini'] = team._pool(error='agy failed')
+    def test_unknown_usage_asks_the_user_without_the_allow_flag(self):
+        current = {**pools(), 'agy-gemini': team._pool(error='agy failed')}
         selected, notes = team.choose(current)
-        self.assertEqual(selected['edit']['model'], 'gemini-4-neon-medium')
+        self.assertIsNone(selected['edit'])
         self.assertIn('agy-gemini: usage unknown (agy failed).', notes)
+        self.assertTrue(any(note.startswith('edit:') and 'usage is unknown' in note and 'ask the user' in note
+                            for note in notes))
+        self.assertEqual(team.exit_code(selected, 'edit'), 3)
+        self.assertIn('ASK USER', team.format_models(current, selected, notes))
+
+    def test_a_missing_window_makes_the_pool_unknown(self):
+        for current in (team._pool(None, 20), team._pool(20, None)):
+            with self.subTest(current=current):
+                selected = team.choose({**pools(), 'codex': current})[0]
+                self.assertIsNone(selected['code-review'])
+
+    def test_a_known_window_at_its_limit_blocks_even_when_the_other_window_is_unknown(self):
+        for current in (team._pool(90, None), team._pool(None, 90), team._pool(95, None), team._pool(None, 95)):
+            for allow in (False, True):
+                with self.subTest(current=current, allow=allow):
+                    selected, notes = team.choose({**pools(), 'codex': current}, allow)
+                    self.assertIsNone(selected['code-review'])
+                    self.assertTrue(any('code-review:' in note and 'usage is' in note and 'skipped because' in note
+                                        for note in notes))
+
+    def test_allowed_unknown_usage_selects_the_first_unknown_candidate(self):
+        current = {**pools(), 'codex': team._pool(error='orca failed')}
+        selected, notes = team.choose(current, allow_unknown=True)
+        self.assertEqual(models(selected)['plan-review'], 'gpt-6.2-astra')
+        self.assertEqual(models(selected)['code-review'], 'gpt-6.2-sol')
+        self.assertTrue(any('with unknown usage' in note for note in notes))
+
+    def test_a_known_later_candidate_comes_before_an_allowed_unknown_first_candidate(self):
+        current = {**pools(), 'claude': team._pool(error='orca failed')}
+        for allow in (False, True):
+            with self.subTest(allow=allow):
+                self.assertEqual(team.choose(current, allow)[0]['implement']['agent'], 'antigravity')
+        both = {**current, 'agy-claude': team._pool(error='agy failed')}
+        self.assertIsNone(team.choose(both)[0]['implement'])
+        self.assertEqual(team.choose(both, allow_unknown=True)[0]['implement']['agent'], 'claude')
+
+    def test_a_known_candidate_below_its_limit_beats_unknown_ones_after_a_blocked_first_candidate(self):
+        current = {**pools(claude=(10, 75)), 'agy-claude': team._pool(error='agy failed')}
+        selected = team.choose(current)[0]['implement']
+        self.assertEqual((selected['agent'], selected['pool']), ('claude', 'claude'))
+
+    def test_extra_usage_is_noted(self):
+        current = {**pools(), 'claude': team._pool(10, 10, extra_usage=True)}
+        self.assertIn('claude: extra usage is on, so work past the limit is billed.', team.choose(current)[1])
+        self.assertEqual(team.choose(pools())[1], [])
+
+
+def with_claude(**changes):
+    values = {'session': 10, 'weekly': 10, 'fable_window': True, 'fable_weekly': 20, **changes}
+    return {**pools(), 'claude': team._pool(**values)}
+
+
+class OrchestratorTests(unittest.TestCase):
+    FABLE = 'claude-fable-5-2'
+    SONNET = 'claude-sonnet-5-5'
+
+    def test_orchestrator_is_not_a_worker_role(self):
+        self.assertNotIn('orchestrate', team.ROLES)
+        self.assertEqual(list(team.choose_all(pools())[0])[-1], 'orchestrate')
+
+    def test_row_uses_the_session_model_or_this_session(self):
+        self.assertEqual(team.choose_orchestrator(pools(), self.FABLE)[0]['model'], self.FABLE)
+        row, notes = team.choose_orchestrator(pools())
+        self.assertEqual((row['model'], row['agent'], row['pool']), ('(this session)', 'claude', 'claude'))
+        self.assertEqual(notes, [])
+
+    def test_five_hour_or_weekly_usage_at_the_stop_limit_blocks(self):
+        for current in (team._pool(90, 10), team._pool(10, 90), team._pool(90, None), team._pool(None, 90)):
+            for allow in (False, True):
+                for model in (None, self.FABLE, self.SONNET):
+                    with self.subTest(current=current, allow=allow, model=model):
+                        self.assertIsNone(team.choose_orchestrator({**pools(), 'claude': current}, model, allow)[0])
+        self.assertIsNotNone(team.choose_orchestrator(pools(claude=(89, 89)), self.FABLE)[0])
+
+    def test_fable_window_blocks_a_fable_session_only(self):
+        current = with_claude(fable_weekly=95)
+        row, notes = team.choose_orchestrator(current, self.FABLE)
+        self.assertIsNone(row)
+        self.assertTrue(any('Fable weekly usage is 95%' in note and 'ask the user' in note for note in notes))
+        self.assertIsNotNone(team.choose_orchestrator(current, self.SONNET)[0])
+        self.assertIsNotNone(team.choose_orchestrator(current)[0])
+
+    def test_fable_window_at_the_limit_blocks_also_with_unknown_usage_allowed(self):
+        current = with_claude(fable_weekly=90, session=None)
+        self.assertIsNone(team.choose_orchestrator(current, self.FABLE, allow_unknown=True)[0])
+
+    def test_a_fable_window_without_a_number_needs_the_user_in_a_fable_session(self):
+        current = with_claude(fable_weekly=None)
+        row, notes = team.choose_orchestrator(current, self.FABLE)
+        self.assertIsNone(row)
+        self.assertTrue(any('Fable weekly usage is unknown' in note for note in notes))
+        self.assertIsNotNone(team.choose_orchestrator(current, self.FABLE, allow_unknown=True)[0])
+        self.assertIsNotNone(team.choose_orchestrator(current, self.SONNET)[0])
+
+    def test_an_account_without_a_fable_window_is_not_unknown(self):
+        current = with_claude(fable_window=False, fable_weekly=None)
+        self.assertIsNotNone(team.choose_orchestrator(current, self.FABLE)[0])
+
+    def test_unknown_claude_usage_needs_the_user_unless_allowed(self):
+        current = {**pools(), 'claude': team._pool(error='orca failed')}
+        row, notes = team.choose_orchestrator(current, self.SONNET)
+        self.assertIsNone(row)
+        self.assertTrue(any('usage is unknown (orca failed)' in note for note in notes))
+        self.assertIsNotNone(team.choose_orchestrator(current, self.SONNET, allow_unknown=True)[0])
+        self.assertIsNone(team.choose_orchestrator({**pools(), 'claude': team._pool(10, None)}, None)[0])
+
+    def test_a_fable_session_notes_its_window_usage(self):
+        notes = team.choose_orchestrator(with_claude(fable_weekly=44), self.FABLE)[1]
+        self.assertIn('orchestrate: Fable weekly usage is 44% (limit 90%, resets unknown).', notes)
+
+    def test_the_orchestrator_row_decides_the_exit_code(self):
+        selected, notes = team.choose_all(pools(claude=(95, 10)), self.FABLE)
+        self.assertIsNone(selected['orchestrate'])
+        self.assertEqual(team.exit_code(selected, 'orchestrate'), 3)
+        self.assertEqual(team.exit_code(selected), 3)
+        self.assertEqual(team.exit_code(selected, 'plan-review'), 0)
+        ok = team.choose_all(pools(), self.FABLE)[0]
+        self.assertEqual((team.exit_code(ok), team.exit_code(ok, 'orchestrate')), (0, 0))
+
+    def test_extra_usage_is_noted_for_the_orchestrator_run(self):
+        current = {**pools(), 'claude': team._pool(10, 10, extra_usage=True)}
+        self.assertIn('claude: extra usage is on, so work past the limit is billed.', team.choose_all(current)[1])
+
+    def test_session_model_must_be_a_full_claude_model_id(self):
+        self.assertEqual(team.parse_session_model(self.FABLE), self.FABLE)
+        for bad in ('fable', 'sonnet', 'claude-', 'claude', 'gpt-6.2-sol', '', 'claude-fable 5'):
+            with self.subTest(bad=bad), self.assertRaisesRegex(Exception, 'full Claude model ID'):
+                team.parse_session_model(bad)
+
+
+class ModelsCommandTests(unittest.TestCase):
+    def run_models(self, current, *argv):
+        out, err = io.StringIO(), io.StringIO()
+        with mock.patch.object(team, 'read_pools', return_value=current), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            try:
+                code = team.main(['models', *argv])
+            except SystemExit as exit:
+                code = exit.code
+        return code, out.getvalue(), err.getvalue()
+
+    def test_table_has_the_four_worker_rows_and_the_orchestrate_row(self):
+        code, out, _ = self.run_models(pools(), '--session-model', 'claude-fable-5-2')
+        self.assertEqual(code, 0)
+        rows = [line.split()[0] for line in out.split('\nRole')[1].splitlines()[1:] if line.strip()]
+        self.assertEqual(rows, ['plan-review', 'code-review', 'implement', 'edit', 'orchestrate'])
+        self.assertIn('claude-fable-5-2', out)
+
+    def test_orchestrate_role_exits_with_3_when_blocked(self):
+        code, out, _ = self.run_models(pools(claude=(95, 10)), '--role', 'orchestrate', '--session-model', 'claude-fable-5-2')
+        self.assertEqual(code, 3)
+        self.assertIn('ASK USER', out)
+        self.assertEqual(self.run_models(pools(claude=(95, 10)), '--role', 'plan-review')[0], 0)
+
+    def test_a_short_session_model_is_a_usage_error(self):
+        code, _, err = self.run_models(pools(), '--role', 'orchestrate', '--session-model', 'fable')
+        self.assertEqual(code, 2)
+        self.assertIn('full Claude model ID', err)
+
+    def test_allow_unknown_flag_reaches_the_selection(self):
+        current = {**pools(), 'agy-gemini': team._pool(error='agy failed')}
+        self.assertEqual(self.run_models(current, '--role', 'edit')[0], 3)
+        self.assertEqual(self.run_models(current, '--role', 'edit', '--allow-unknown')[0], 0)
+
+    def test_json_keeps_the_pool_keys_and_adds_the_orchestrate_row(self):
+        current = {**pools(), 'claude': team._pool(10, 20, 'pro', '1:00 PM', 'Mon 1:00 PM', fable_weekly=5, fable_window=True)}
+        _, out, _ = self.run_models(current, '--json', '--session-model', 'claude-fable-5-2')
+        data = json.loads(out)
+        claude = data['pools']['claude']
+        for key in ('session', 'weekly', 'plan', 'session_reset', 'weekly_reset', 'error'):
+            self.assertIn(key, claude)
+        self.assertEqual((claude['fable_weekly'], claude['fable_window']), (5, True))
+        self.assertEqual(data['roles']['orchestrate']['model'], 'claude-fable-5-2')
 
 
 class SpecTests(unittest.TestCase):
