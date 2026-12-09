@@ -63,7 +63,7 @@ STATE_FILE = 'state.json'
 STATE_VERSION = 1
 FINISH_OUTCOMES = ('done', 'quota', 'failed', 'cancelled')
 SNAPSHOT_FIELDS = ('session', 'weekly', 'fable_weekly', 'session_reset_at', 'weekly_reset_at')
-# A record line holds only labels and numbers: no path, no error text, and no task text.
+# A record line holds only labels and numbers, with no path, no error text, and no task text.
 RECORD_FIELDS = ('run_id', 'worker', 'role', 'round', 'agent', 'model', 'effort', 'pool', 'plan', 'session_model',
                  'started_at', 'finished_at', 'outcome', 'findings', 'accepted', 'rejected', 'before', 'after')
 REQUIRED_SECTIONS = ('## Goal', '## Context', '## Scope', '## Verify', '## Deliverable')
@@ -76,8 +76,7 @@ FENCE = re.compile(r'^ {0,3}(`{3,}|~{3,})(.*)$')
 def _pool(session=None, weekly=None, plan=None, session_reset=None, weekly_reset=None, error=None, *,
           fable_weekly=None, fable_window=False, fable_weekly_reset=None, extra_usage=None,
           session_reset_at=None, weekly_reset_at=None) -> dict:
-    # fable_window tells "the source has no separate Fable window" (False, also for a null entry) apart from
-    # "the window exists but its usage is not a valid number" (True with fable_weekly None).
+    # fable_window separates a missing or null Fable window (False) from one with an invalid number (True with fable_weekly None).
     return {'session': session, 'weekly': weekly, 'plan': plan,
             'session_reset': session_reset, 'weekly_reset': weekly_reset, 'error': error,
             'fable_weekly': fable_weekly, 'fable_window': fable_window,

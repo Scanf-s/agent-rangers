@@ -53,7 +53,7 @@ python3 -I <skill-dir>/scripts/team.py start <run-dir> <role> --session-model <y
 
 ### Unknown usage
 
-If the script cannot read the usage of a pool (a CLI failed, or its output changed), it does not choose that pool silently. The role says `ASK USER` and the notes say why. A usage value that is known and at or above its limit still blocks the pool, also when the other window is unknown. A known candidate below its limits always comes before a candidate with unknown usage.
+If the script cannot read the usage of a pool (a CLI failed, or its output changed), it does not choose that pool silently. The role says `ASK USER` and the notes say why. A usage value that is known and at or above its limit still blocks the pool, even when the other window is unknown. A known candidate below its limits always comes before a candidate with unknown usage.
 
 Tell the user which pool is unknown. Only if the user allows it, add `--allow-unknown` to every later `init`, `start`, and `models` call of the run. The script does not store this flag, so a later session must ask the user again.
 
@@ -87,7 +87,7 @@ Run the steps one at a time with `--worktree current`, because every step uses t
 2. **Plan review.** Start a reviewer with the plan. Check each finding in the code yourself, then update the plan. If the plan still has a design choice or an open question, show the user the options with their pros and cons and your recommendation, and wait for an answer. Otherwise continue without asking.
 3. **Implement.** Start an implementer with the final plan. The implementer commits locally and does not push.
 4. **Code review.** Start a reviewer with the commit range, the plan, and the implementer's task file.
-5. **Fix findings.** Check each finding in the code. Write a task file for the fixes. Then run `start` with `implement`, `--task <task-file>`, and `--round <n>`. Use `--round 1` for the first fix round and `--round 2` for the second. If `start` prints the same agent and model as the worker of step 3, ignore the printed command and send the task file to that worker with `orca orchestration send --environment local --to dispatch:<id> --subject "<title>" --body-file <task-file>`. Use as the subject exactly the title that `start` printed after `--task-title` (for example `worker-4 implement`), because the resume rule finds a worker by this title. Otherwise run the `worker-start` command that `start` printed. In both cases it is one worker in `state.json`, and you run `finish` for it. Say which findings you rejected and why. If the fixes change logic, start a short code review of the fix commits. Do at most two fix rounds. If the review of the second round still has an accepted finding of high or medium severity, stop and ask the user.
+5. **Fix findings.** Check each finding in the code. Write a task file for the fixes. Then run `start` with `implement`, `--task <task-file>`, and `--round <n>`. Use `--round 1` for the first fix round and `--round 2` for the second. If `start` prints the same agent and model as the worker of step 3, ignore the printed command and send the task file to that worker with `orca orchestration send --environment local --to dispatch:<id> --subject "<title>" --body-file <task-file>`. Use the exact title that `start` printed after `--task-title` (for example `worker-4 implement`) as the subject, because the resume rule finds a worker by this title. Otherwise run the `worker-start` command that `start` printed. In both cases it is one worker in `state.json`, and you run `finish` for it. Say which findings you rejected and why. If the fixes change logic, start a short code review of the fix commits. Do at most two fix rounds. If the review of the second round still has an accepted finding of high or medium severity, stop and ask the user.
 6. **Edit.** Skip this step if no comment or document changed. Otherwise start an editor with the starting commit, the final commit range, and the list of files with comments or documents. Say which program output, such as help text, it may change.
 7. **Final check and report.** See the sections below.
 
@@ -130,7 +130,7 @@ For a reviewer, the scope is the plan file or the commit range. Mark the decisio
 
 ## Record decisions
 
-Keep `decisions.md` in the run directory. After each reviewer report, write there the accepted findings, the rejected findings with the reasons, and the next action. Do this before you run `finish`, and pass the counts to `finish`.
+Keep `decisions.md` in the run directory. After each reviewer report, write the accepted findings, the rejected findings with reasons, and the next action in it. Do this before you run `finish`, and pass the counts to `finish`.
 
 ## When a worker stops early
 
@@ -159,7 +159,7 @@ Use this when the user continues a run from "Before you start".
 4. Read `decisions.md`. Then run these three commands:
    - `orca orchestration task-list --environment local --run <orca_run>` lists the tasks. A task title carries the worker number (`worker-<n> <role>`).
    - `orca orchestration worker-list --environment local --run <orca_run>` shows for each worker its `dispatchId`, `taskId`, `state`, and `liveness`.
-   - `orca orchestration inbox --environment local --terminal run:<orca_run> --limit 50 --full` lists the messages to the coordinator, also the ones that an earlier session already handled. Each `worker_done` message has a payload line with `taskId`, `dispatchId`, `outcome`, and `reportPath`.
+   - `orca orchestration inbox --environment local --terminal run:<orca_run> --limit 50 --full` lists the messages to the coordinator, including the ones that an earlier session already handled. Each `worker_done` message has a payload line with `taskId`, `dispatchId`, `outcome`, and `reportPath`.
 5. For each worker in `state.json` without finish data, test the cases below in the given order, and use the first one that applies. A worker that reported can still show `liveness=live` for a short time, so look at the inbox before the liveness.
    - Orca has no task with that title. The `worker-start` command never reached Orca. Run `finish <n> --outcome cancelled`, and run `start` again when you reach that step.
    - The inbox has a `worker_done` message whose payload names the worker's Dispatch ID. Read the message and the report file that `reportPath` names. If the payload says `"outcome":"succeeded"`, check the result as in "Check worker results", record the decisions, and run `finish` with `done`. If the worker reports a failure, run `finish` with `failed` (or with `quota` when the report names a quota limit), and continue with items 3 to 6 of "When a worker stops early" (for a reviewer, only item 6). Do not treat a worker that reported as a worker that stopped without a report.
@@ -174,7 +174,7 @@ Use this when the user continues a run from "Before you start".
 2. Check `git log` and `git diff` for the run. Every change must be inside the plan's scope.
 3. Check that no changed comment or document has an em dash or a middle dot.
 4. Check the diff for credentials, tokens, and internal addresses.
-5. Read `decisions.md` and `state.json`, because the report needs them. Then run `python3 -I <skill-dir>/scripts/team.py close <run-dir>`. It writes the record lines that are missing and deletes the run directory. If it refuses because a worker is not finished, run `finish` for that worker. Use `--abandon` only after you tell the user and follow "End a run with `--abandon`".
+5. Read `decisions.md` and `state.json`, because the report needs them. Then run `python3 -I <skill-dir>/scripts/team.py close <run-dir>`. It writes any missing record lines and deletes the run directory. If it refuses because a worker is not finished, run `finish` for that worker. Use `--abandon` only after you tell the user and follow "End a run with `--abandon`".
 
 ## Report to the user
 
