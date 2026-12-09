@@ -30,7 +30,7 @@ python3 -I skills/agent-team/scripts/team.py models --session-model <your full m
 
 `--session-model` takes the full model ID, such as `claude-sonnet-5-5`. A short alias is refused.
 
-You can choose the model for one worker. Tell the orchestrator the agent and the model, and it adds `--agent` and `--model` (and `--effort`, if you name one) to that `start` call. The model uses the same quota check as a table choice, so the 90% limit still applies to its pool. The choice applies to that worker only.
+You can choose the model for one worker. Tell the orchestrator the agent and the model, and it adds `--agent` and `--model` (and `--effort`, if you name one, but not for Antigravity, because its model ID carries the level) to that `start` call. The model uses the same quota check as a table choice, so the 90% limit still applies to its pool. The choice applies to that worker only.
 
 ## Check the setup
 

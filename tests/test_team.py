@@ -845,6 +845,14 @@ class StartChoiceTests(RunTestCase):
         self.assertEqual((first['source'], second['source']), ('user', 'table'))
         self.assertEqual(list(first), list(team.RECORD_FIELDS))
 
+    def test_a_user_choice_keeps_the_plan_label_of_its_pool_in_the_state_and_the_record(self):
+        self.init()
+        current = {**pools(), 'codex': team._pool(10, 10, 'plus')}
+        self.choose('edit', 'codex', 'gpt-6.2-sol', 'high', current)
+        self.finish(1)
+        self.assertEqual((self.state()['workers'][0]['source'], self.state()['workers'][0]['plan']), ('user', 'plus'))
+        self.assertEqual(self.lines()[0]['plan'], 'plus')
+
     def test_a_worker_without_a_source_is_valid_and_keeps_its_old_record_line(self):
         self.init()
         self.start('edit')
