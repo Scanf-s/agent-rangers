@@ -49,6 +49,9 @@ ROLES = {
 ORCHESTRATE = 'orchestrate'
 FABLE_PREFIX = 'claude-fable-'
 SESSION_MODEL = re.compile(r'claude-\S+')
+# A chosen model stays a plain label in state.json and in the record line, and it cannot become an Orca flag.
+MODEL_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:\[\]-]*')
+EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')
 
 CLIS = ('agy', 'claude', 'codex')
 POOL_NAMES = ('claude', 'codex', 'agy-gemini', 'agy-claude')
@@ -64,8 +67,11 @@ STATE_VERSION = 1
 FINISH_OUTCOMES = ('done', 'quota', 'failed', 'cancelled')
 SNAPSHOT_FIELDS = ('session', 'weekly', 'fable_weekly', 'session_reset_at', 'weekly_reset_at')
 # A record line holds only labels and numbers, with no path, no error text, and no task text.
-RECORD_FIELDS = ('run_id', 'worker', 'role', 'round', 'agent', 'model', 'effort', 'pool', 'plan', 'session_model',
-                 'started_at', 'finished_at', 'outcome', 'findings', 'accepted', 'rejected', 'before', 'after')
+RECORD_FIELDS = ('run_id', 'worker', 'role', 'round', 'agent', 'model', 'effort', 'pool', 'plan', 'source',
+                 'session_model', 'started_at', 'finished_at', 'outcome', 'findings', 'accepted', 'rejected',
+                 'before', 'after')
+# A run that an older script started has workers without these fields, so they stay optional.
+OPTIONAL_FIELDS = ('source',)
 REQUIRED_SECTIONS = ('## Goal', '## Context', '## Scope', '## Verify', '## Deliverable')
 BANNED_CHARACTERS = {'\u2014': 'an em dash', '\u00b7': 'a middle dot'}
 INLINE_CODE = re.compile(r'`[^`\n]*`')
@@ -240,22 +246,55 @@ def pool_notes(pools: dict) -> list[str]:
     return notes
 
 
-def choose(pools: dict, allow_unknown: bool = False) -> tuple[dict, list[str]]:
-    """Return the selected candidate per worker role (None means ask the user) and notes."""
+def _fable_text(pool: dict) -> str:
+    return (f"Fable weekly usage is {_show(pool['fable_weekly'])} "
+            f"(limit {STOP_AT}%, resets {pool['fable_weekly_reset'] or 'unknown'})")
+
+
+def _fable_problems(pool: dict) -> tuple[str | None, str | None]:
+    """Return (blocker, unknown reason) of the Fable weekly window. An account without the window has neither."""
+    value = pool['fable_weekly']
+    if value is not None and value >= STOP_AT:
+        return _fable_text(pool), None
+    if value is None and pool['fable_window'] and not pool['error']:
+        return None, 'Fable weekly usage is unknown'
+    return None, None
+
+
+def _uses_fable(pool_name: str, model: str) -> bool:
+    return pool_name == 'claude' and model.startswith(FABLE_PREFIX)
+
+
+def choose(pools: dict, allow_unknown: bool = False, chosen: dict | None = None) -> tuple[dict, list[str]]:
+    """Return the selected candidate per worker role (None means ask the user) and notes.
+
+    `chosen` maps a role to the one candidate that the user picked. It replaces the table candidates of that role.
+    """
     selected = {}
     notes = pool_notes(pools)
     for role, candidates in ROLES.items():
+        candidates = [chosen[role]] if chosen and role in chosen else candidates
         selected[role] = None
         skipped = []
         first_unknown = None
         for agent, model, effort, pool_name, weekly_limit in candidates:
             pool = pools.get(pool_name) or _pool(error='missing')
             choice = {'agent': agent, 'model': model, 'effort': effort, 'pool': pool_name}
+            blockers = []
+            unknown = [] if _is_known(pool) else [_unknown_reason(pool)]
             reason = _blocker(pool, weekly_limit)
-            if reason is not None:
-                skipped.append(f'{model} skipped because {pool_name} {reason}')
-            elif not _is_known(pool):
-                skipped.append(f'{model} skipped because {pool_name} {_unknown_reason(pool)}')
+            if reason:
+                blockers.append(reason)
+            if _uses_fable(pool_name, model):
+                fable_blocker, fable_unknown = _fable_problems(pool)
+                if fable_blocker:
+                    blockers.append(fable_blocker)
+                if fable_unknown:
+                    unknown.append(fable_unknown)
+            if blockers:
+                skipped.append(f'{model} skipped because {pool_name} {"; ".join(blockers)}')
+            elif unknown:
+                skipped.append(f'{model} skipped because {pool_name} {"; ".join(unknown)}')
                 first_unknown = first_unknown or choice
             else:
                 selected[role] = choice
@@ -269,6 +308,9 @@ def choose(pools: dict, allow_unknown: bool = False) -> tuple[dict, list[str]]:
             outcome = f"use {selected[role]['model']}"
         if skipped:
             notes.append(f'{role}: {"; ".join(skipped)}. Next step: {outcome}.')
+        if chosen and role in chosen and selected[role]:
+            notes.append(f"{role}: the user chose {selected[role]['agent']} {selected[role]['model']}, "
+                         'so the role table was not used.')
     return selected, notes
 
 
@@ -292,19 +334,16 @@ def choose_orchestrator(pools: dict, session_model: str | None = None,
     reason = _blocker(pool, STOP_AT)
     if reason:
         blockers.append(reason)
-    fable_value = pool['fable_weekly']
-    if fable:
-        note = (f"Fable weekly usage is {_show(fable_value)} "
-                f"(limit {STOP_AT}%, resets {pool['fable_weekly_reset'] or 'unknown'})")
-        if fable_value is not None and fable_value >= STOP_AT:
-            blockers.append(note)
-        elif fable_value is not None:
-            notes.append(f'{ORCHESTRATE}: {note}.')
+    fable_blocker, fable_unknown = _fable_problems(pool) if fable else (None, None)
+    if fable_blocker:
+        blockers.append(fable_blocker)
+    elif fable and pool['fable_weekly'] is not None:
+        notes.append(f'{ORCHESTRATE}: {_fable_text(pool)}.')
     unknown = []
     if not _is_known(pool):
         unknown.append(_unknown_reason(pool))
-    if fable and pool['fable_window'] and fable_value is None and not pool['error']:
-        unknown.append('Fable weekly usage is unknown')
+    if fable_unknown:
+        unknown.append(fable_unknown)
     if blockers:
         notes.append(f'{ORCHESTRATE}: claude {"; ".join(blockers)}. Next step: ask the user.')
         return None, notes
@@ -318,9 +357,10 @@ def choose_orchestrator(pools: dict, session_model: str | None = None,
     return row, notes
 
 
-def choose_all(pools: dict, session_model: str | None = None, allow_unknown: bool = False) -> tuple[dict, list[str]]:
+def choose_all(pools: dict, session_model: str | None = None, allow_unknown: bool = False,
+               chosen: dict | None = None) -> tuple[dict, list[str]]:
     """Return the worker roles followed by the orchestrator row, and all notes."""
-    selected, notes = choose(pools, allow_unknown)
+    selected, notes = choose(pools, allow_unknown, chosen)
     orchestrator, orchestrator_notes = choose_orchestrator(pools, session_model, allow_unknown)
     return {**selected, ORCHESTRATE: orchestrator}, notes + orchestrator_notes
 
@@ -463,7 +503,8 @@ def _valid_state(state) -> bool:
     numbers = [worker.get('worker') for worker in workers]
     if not all(type(number) is int and number >= 1 for number in numbers) or len(set(numbers)) != len(numbers):
         return False
-    return all(field in worker for worker in workers for field in RECORD_FIELDS if field != 'run_id')
+    required = [field for field in RECORD_FIELDS if field not in ('run_id', *OPTIONAL_FIELDS)]
+    return all(field in worker for worker in workers for field in required)
 
 
 def read_state(path: Path) -> dict:
@@ -526,14 +567,33 @@ def init_run(run_dir: Path, session_model: str, orca_run: str, pools: dict,
     return 0, f"Run ID: {state['run_id']}\n\n{table}"
 
 
+def user_candidate(agent: str, model: str, effort: str | None) -> tuple:
+    """Return the candidate for a model that the user chose, with the pool that its quota comes from."""
+    if agent != 'antigravity':
+        pool = agent
+    elif model.startswith('gemini-'):
+        pool = 'agy-gemini'
+    elif model.startswith(('claude-', 'gpt-')):
+        pool = 'agy-claude'
+    else:
+        raise RunError(f'No quota pool is known for the Antigravity model {model!r}. '
+                       'Use a model that starts with "gemini-", "claude-", or "gpt-".')
+    return agent, model, effort, pool, STOP_AT
+
+
 def start_run(run_dir: Path, role: str, session_model: str, pools: dict, task: Path | None = None,
-              round_number: int = 0, allow_unknown: bool = False, find=None) -> tuple[int, str]:
-    """Pick the model for one worker and record it in state.json. Return (exit code, text)."""
+              round_number: int = 0, allow_unknown: bool = False, find=None,
+              agent: str | None = None, model: str | None = None, effort: str | None = None) -> tuple[int, str]:
+    """Pick the model for one worker and record it in state.json. Return (exit code, text).
+
+    With `agent` and `model`, the user's model is used for this one worker instead of the role table.
+    """
     if role not in ROLES:
         raise RunError(f'Unknown role {role!r}. Choose from: {", ".join(ROLES)}')
     path = _run_path(run_dir)
     state = read_state(path)
-    selected, notes = choose_all(pools, session_model, allow_unknown)
+    chosen = {role: user_candidate(agent, model, effort)} if agent and model else None
+    selected, notes = choose_all(pools, session_model, allow_unknown, chosen)
     if selected[ORCHESTRATE] is None or selected[role] is None:
         return 3, format_models(pools, selected, notes)
     choice = selected[role]
@@ -553,29 +613,32 @@ def start_run(run_dir: Path, role: str, session_model: str, pools: dict, task: P
             raise RunError(str(error))
         spec_path = path / f'worker-{number}.spec.md'
         spec_path.write_text(text, encoding='utf-8')
+    source = 'user' if chosen else 'table'
     state['workers'].append({
         'worker': number, 'role': role, 'round': round_number, 'agent': choice['agent'], 'model': choice['model'],
         'effort': choice['effort'], 'pool': choice['pool'], 'plan': pools[choice['pool']]['plan'],
-        'session_model': session_model, 'started_at': _utc_now(), 'finished_at': None, 'outcome': None,
-        'findings': None, 'accepted': None, 'rejected': None, 'before': snapshot(pools), 'after': None})
+        'source': source, 'session_model': session_model, 'started_at': _utc_now(), 'finished_at': None,
+        'outcome': None, 'findings': None, 'accepted': None, 'rejected': None, 'before': snapshot(pools), 'after': None})
     write_state(path, state)
     lines = [f'Worker {number}: {role}', f"Agent: {choice['agent']}", f"Model: {choice['model']}",
-             f"Effort: {choice['effort'] or '-'}"]
+             f"Effort: {choice['effort'] or '-'}", f"Source: {source}"]
     if notes:
         lines += ['Notes:'] + [f'- {note}' for note in notes]
     if spec_path:
         command = (f"{shlex.quote(orca_command())} orchestration worker-start --environment local "
                    f"--run {shlex.quote(state['orca_run'])} --spec-file {shlex.quote(str(spec_path))} "
-                   f"--task-title \"worker-{number} {role}\" --worktree current --agent {choice['agent']} "
-                   f"--model {choice['model']}")
+                   f"--task-title \"worker-{number} {role}\" --worktree current "
+                   f"--agent {shlex.quote(choice['agent'])} --model {shlex.quote(choice['model'])}")
         if choice['effort']:
-            command += f" --effort {choice['effort']}"
+            command += f" --effort {shlex.quote(choice['effort'])}"
         lines += [f'Spec: {spec_path}', 'Command:', command]
     return 0, '\n'.join(lines)
 
 
 def _record(state: dict, worker: dict) -> dict:
-    return {field: state['run_id'] if field == 'run_id' else worker.get(field) for field in RECORD_FIELDS}
+    # A worker from an older script has no source. Leaving the field out keeps its line equal to the old line.
+    fields = [field for field in RECORD_FIELDS if field in worker or field not in OPTIONAL_FIELDS]
+    return {field: state['run_id'] if field == 'run_id' else worker.get(field) for field in fields}
 
 
 def append_record(records: Path, record: dict) -> bool:
@@ -639,6 +702,14 @@ def close_run(run_dir: Path, abandon: bool, pools: dict, records: Path) -> tuple
     return 0, f"Run {state['run_id']} closed: {written} new record lines, directory deleted."
 
 
+def _model_id(value: str) -> str:
+    if not MODEL_ID.fullmatch(value):
+        raise argparse.ArgumentTypeError(
+            f'{value!r} is not a model ID. Use letters, digits, and the characters . _ : [ ] -, '
+            'and start with a letter or a digit.')
+    return value
+
+
 def _count(value: str) -> int:
     if not (value.isascii() and value.isdigit()):
         raise argparse.ArgumentTypeError(f'{value!r} is not a whole number of 0 or more')
@@ -675,6 +746,9 @@ def main(argv: list[str] | None = None) -> int:
     start.add_argument('--session-model', type=parse_session_model, required=True)
     start.add_argument('--task', type=Path, help='Task file to build the spec from')
     start.add_argument('--round', type=_count, default=0, dest='round_number', metavar='N', help='Fix round, 0 for the first pass')
+    start.add_argument('--agent', choices=list(AGENT_CLIS), help='Agent for a model that the user chose. Needs --model.')
+    start.add_argument('--model', type=_model_id, help='Model that the user chose, instead of the role table. Needs --agent.')
+    start.add_argument('--effort', choices=EFFORTS, help='Effort for the chosen model. Not for antigravity.')
     finish = commands.add_parser('finish', parents=[home], help='Record the end of one worker')
     finish.add_argument('run_dir', type=Path)
     finish.add_argument('worker', type=int)
@@ -686,6 +760,15 @@ def main(argv: list[str] | None = None) -> int:
     close.add_argument('run_dir', type=Path)
     close.add_argument('--abandon', action='store_true', help='Finish the unfinished workers as abandoned')
     args = parser.parse_args(argv)
+    if args.command == 'start':
+        if (args.agent is None) != (args.model is None):
+            parser.error('--agent and --model must be given together')
+        if args.effort and not args.agent:
+            parser.error('--effort needs --agent and --model')
+        if args.effort and args.agent == 'antigravity':
+            parser.error('--effort is not used with antigravity, because its model ID carries the level')
+        if args.agent == 'claude' and not SESSION_MODEL.fullmatch(args.model):
+            parser.error('--model for claude must be a full Claude model ID that starts with "claude-"')
 
     if args.command == 'models':
         pools = read_pools()
@@ -709,7 +792,8 @@ def main(argv: list[str] | None = None) -> int:
                 code, text = init_run(args.run_dir, args.session_model, args.orca_run, read_pools(), args.allow_unknown)
             elif args.command == 'start':
                 code, text = start_run(args.run_dir, args.role, args.session_model, read_pools(), args.task,
-                                       args.round_number, args.allow_unknown)
+                                       args.round_number, args.allow_unknown, agent=args.agent, model=args.model,
+                                       effort=args.effort)
             elif args.command == 'finish':
                 code, text = finish_run(args.run_dir, args.worker, args.outcome, read_pools(), records,
                                         (args.findings, args.accepted, args.rejected))

@@ -6,6 +6,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import tempfile
 import unittest
@@ -681,6 +682,181 @@ class StartTests(RunTestCase):
         (self.run_dir / 'state.json').unlink()
         with self.assertRaisesRegex(team.RunError, 'cannot be read'):
             self.start('edit')
+
+
+class StartChoiceTests(RunTestCase):
+    SONNET = 'claude-sonnet-5-5'
+    FABLE = 'claude-fable-5-2'
+
+    def choose(self, role, agent, model, effort=None, current=None, **options):
+        return self.start(role, current, **{'agent': agent, 'model': model, 'effort': effort, **options})
+
+    def test_a_user_choice_is_recorded_and_printed_and_a_table_choice_says_table(self):
+        self.init()
+        code, text = self.choose('implement', 'antigravity', 'claude-sonnet-5-5-high', task=self.task)
+        self.start('edit')
+        chosen, table = self.state()['workers']
+        self.assertEqual(code, 0)
+        self.assertEqual((chosen['source'], chosen['agent'], chosen['model'], chosen['effort'], chosen['pool'], chosen['plan']),
+                         ('user', 'antigravity', 'claude-sonnet-5-5-high', None, 'agy-claude', None))
+        self.assertEqual((table['source'], table['model']), ('table', 'gemini-4-neon-medium'))
+        self.assertIn('Source: user', text)
+        self.assertIn('implement: the user chose antigravity claude-sonnet-5-5-high, so the role table was not used.', text)
+        self.assertTrue(text.rstrip().endswith('--agent antigravity --model claude-sonnet-5-5-high'))
+
+    def test_the_pool_comes_from_the_agent_and_the_model_prefix(self):
+        for agent, model, pool in (('claude', 'claude-opus-5-5', 'claude'), ('codex', 'gpt-6.2-sol', 'codex'),
+                                   ('antigravity', 'gemini-4-neon-medium', 'agy-gemini'),
+                                   ('antigravity', 'claude-sonnet-5-5-high', 'agy-claude'),
+                                   ('antigravity', 'gpt-6.2-sol-high', 'agy-claude')):
+            with self.subTest(agent=agent, model=model):
+                self.assertEqual(team.user_candidate(agent, model, None)[3], pool)
+                self.run_dir = self.root / 'agent-team' / f'run-{model}'
+                self.init()
+                self.assertEqual(self.choose('edit', agent, model, current={**pools(), pool: team._pool(10, 95)})[0], 3)
+                full = {name: team._pool(95, 95) for name in pools() if name not in (pool, 'claude')}
+                self.assertEqual(self.choose('edit', agent, model, current={**pools(), **full})[0], 0)
+
+    def test_an_antigravity_model_without_a_known_prefix_records_nothing(self):
+        self.init()
+        with self.assertRaisesRegex(team.RunError, 'No quota pool is known for the Antigravity model'):
+            self.choose('edit', 'antigravity', 'mystery-model')
+        self.assertEqual(self.state()['workers'], [])
+
+    def test_a_user_choice_starts_a_role_that_the_table_cannot_start(self):
+        self.init()
+        current = pools(agy_gemini=(95, 10))
+        code, text = self.start('edit', current)
+        self.assertEqual((code, 'edit         ASK USER' in text), (3, True))
+        code, text = self.choose('edit', 'codex', 'gpt-6.2-sol', 'high', current)
+        self.assertEqual(code, 0, text)
+        notes = [line for line in text.splitlines() if line.startswith('- edit:')]
+        self.assertEqual(len(notes), 1)
+        self.assertNotIn('ask the user', notes[0])
+        self.assertEqual(self.state()['workers'][0]['model'], 'gpt-6.2-sol')
+
+    def test_a_chosen_pool_at_the_stop_limit_in_either_window_records_nothing(self):
+        self.init()
+        for current in (pools(codex=(90, 10)), pools(codex=(10, 90)), pools(codex=(95, 95))):
+            with self.subTest(current=current['codex']):
+                code, text = self.choose('edit', 'codex', 'gpt-6.2-sol', current=current)
+                self.assertEqual(code, 3)
+                self.assertIn('ASK USER', text)
+                self.assertIn('gpt-6.2-sol skipped because codex', text)
+        self.assertEqual(self.state()['workers'], [])
+
+    def test_a_chosen_pool_between_the_economy_and_stop_limits_is_allowed(self):
+        self.init()
+        self.assertEqual(self.choose('edit', 'codex', 'gpt-6.2-sol', current=pools(codex=(89, 75)))[0], 0)
+        self.assertEqual(self.state()['workers'][0]['source'], 'user')
+
+    def test_an_unknown_chosen_pool_needs_the_flag_but_a_known_full_window_never_passes(self):
+        self.init()
+        unknown = {**pools(), 'codex': team._pool(error='orca failed')}
+        code, text = self.choose('edit', 'codex', 'gpt-6.2-sol', current=unknown)
+        self.assertEqual(code, 3)
+        self.assertIn('--allow-unknown', text)
+        self.assertEqual(self.choose('edit', 'codex', 'gpt-6.2-sol', current=unknown, allow_unknown=True)[0], 0)
+        half = {**pools(), 'codex': team._pool(10, None)}
+        self.assertEqual(self.choose('edit', 'codex', 'gpt-6.2-sol', current=half)[0], 3)
+        full = {**pools(), 'codex': team._pool(95, None)}
+        self.assertEqual(self.choose('edit', 'codex', 'gpt-6.2-sol', current=full, allow_unknown=True)[0], 3)
+        self.assertEqual(len(self.state()['workers']), 1)
+
+    def test_a_chosen_claude_fable_model_is_checked_against_the_fable_window(self):
+        self.init()
+        for allow in (False, True):
+            code, text = self.choose('implement', 'claude', self.FABLE, 'high', with_claude(fable_weekly=90), allow_unknown=allow)
+            self.assertEqual(code, 3)
+            self.assertIn('Fable weekly usage is 90%', text)
+        self.assertEqual(self.choose('implement', 'claude', self.FABLE, 'high', with_claude(fable_weekly=89))[0], 0)
+        self.assertEqual(self.choose('implement', 'claude', self.FABLE + '[1m]', 'high', with_claude(fable_weekly=95))[0], 3)
+        self.assertEqual(len(self.state()['workers']), 1)
+
+    def test_a_fable_window_without_a_number_needs_the_flag_and_no_window_is_fine(self):
+        self.init()
+        broken = with_claude(fable_weekly=None)
+        code, text = self.choose('implement', 'claude', self.FABLE, current=broken)
+        self.assertEqual(code, 3)
+        self.assertIn('Fable weekly usage is unknown', text)
+        self.assertEqual(self.choose('implement', 'claude', self.FABLE, current=broken, allow_unknown=True)[0], 0)
+        self.assertEqual(self.choose('implement', 'claude', self.FABLE, current=with_claude(fable_window=False, fable_weekly=None))[0], 0)
+
+    def test_a_fable_model_under_antigravity_and_another_claude_model_skip_the_fable_window(self):
+        self.init()
+        current = {**with_claude(fable_weekly=95), 'agy-claude': team._pool(10, 10, fable_window=True, fable_weekly=95)}
+        self.assertEqual(self.choose('implement', 'antigravity', 'claude-fable-5-2-high', current=current)[0], 0)
+        self.assertEqual(self.choose('implement', 'claude', 'claude-opus-5-5', current=current)[0], 0)
+
+    def test_a_blocked_orchestrator_stops_start_also_with_a_user_choice(self):
+        self.init()
+        code, text = self.choose('edit', 'codex', 'gpt-6.2-sol', current=pools(claude=(95, 10)))
+        self.assertEqual(code, 3)
+        self.assertIn('orchestrate  ASK USER', text)
+        self.assertEqual(self.state()['workers'], [])
+
+    def test_a_missing_cli_of_the_chosen_agent_records_nothing(self):
+        self.init()
+        with self.assertRaisesRegex(team.RunError, 'Not found on PATH: codex'):
+            self.choose('edit', 'codex', 'gpt-6.2-sol', find=lambda command: None if command == 'codex' else command)
+        self.assertEqual(self.state()['workers'], [])
+
+    def test_the_command_refuses_a_wrong_combination_of_the_flags_with_exit_code_2(self):
+        run = str(self.run_dir)
+        self.call('init', run, '--session-model', self.SONNET, '--orca-run', 'run_trial')
+        base = ('start', run, 'edit', '--session-model', self.SONNET)
+        for flags in (('--agent', 'codex'), ('--model', 'gpt-6.2-sol'), ('--effort', 'high'),
+                      ('--model', 'gpt-6.2-sol', '--effort', 'high'),
+                      ('--agent', 'antigravity', '--model', 'gemini-4-neon-medium', '--effort', 'high'),
+                      ('--agent', 'cursor', '--model', 'gpt-6.2-sol'),
+                      ('--agent', 'codex', '--model', 'gpt-6.2-sol', '--effort', 'extreme'),
+                      ('--agent', 'claude', '--model', 'fable'),
+                      ('--agent', 'codex', '--model', 'gpt 6.2'), ('--agent', 'codex', '--model', '-gpt'),
+                      ('--agent', 'codex', '--model', 'gpt;ls'), ('--agent', 'codex', '--model', '')):
+            with self.subTest(flags=flags):
+                self.assertEqual(self.call(*base, *flags)[0], 2)
+        self.assertEqual(self.state()['workers'], [])
+        self.assertEqual(self.call(*base, '--agent', 'codex', '--model', 'gpt-6.2-sol')[0], 0)
+
+    def test_the_command_passes_the_whole_model_id_and_the_effort_to_orca(self):
+        run = str(self.run_dir)
+        self.call('init', run, '--session-model', self.SONNET, '--orca-run', 'run_trial')
+        flags = ('start', run, 'implement', '--session-model', self.SONNET, '--task', str(self.task),
+                 '--agent', 'claude', '--model', 'claude-fable-5-2[1m]')
+        code, out, _ = self.call(*flags, '--effort', 'high', current=with_claude(fable_weekly=20))
+        words = shlex.split(out.splitlines()[-1])
+        self.assertEqual(code, 0, out)
+        self.assertEqual(words[words.index('--model'):], ['--model', 'claude-fable-5-2[1m]', '--effort', 'high'])
+        self.assertIn("--model 'claude-fable-5-2[1m]' --effort high", out)
+        self.assertEqual(self.state()['workers'][0]['effort'], 'high')
+        code, out, _ = self.call(*flags, current=with_claude(fable_weekly=20))
+        self.assertEqual(code, 0, out)
+        self.assertNotIn('--effort', out)
+        self.assertIn('Effort: -', out)
+        self.assertEqual(self.state()['workers'][1]['effort'], None)
+
+    def test_the_record_line_carries_the_source(self):
+        self.init()
+        self.choose('edit', 'codex', 'gpt-6.2-sol', 'high')
+        self.start('edit')
+        self.finish(1)
+        self.finish(2)
+        first, second = self.lines()
+        self.assertEqual((first['source'], second['source']), ('user', 'table'))
+        self.assertEqual(list(first), list(team.RECORD_FIELDS))
+
+    def test_a_worker_without_a_source_is_valid_and_keeps_its_old_record_line(self):
+        self.init()
+        self.start('edit')
+        self.finish(1)
+        state = self.state()
+        del state['workers'][0]['source']
+        (self.run_dir / 'state.json').write_text(json.dumps(state), encoding='utf-8')
+        old = {key: value for key, value in self.lines()[0].items() if key != 'source'}
+        self.records.write_text(json.dumps(old) + '\n', encoding='utf-8')
+        self.assertIn('already there', self.finish(1)[1])
+        self.assertEqual(team.close_run(self.run_dir, False, pools(), self.records)[0], 0)
+        self.assertEqual(self.lines(), [old])
 
 
 class FinishTests(RunTestCase):
