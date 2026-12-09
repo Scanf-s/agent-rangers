@@ -61,7 +61,7 @@ AGENT_CLIS = {'codex': 'codex', 'claude': 'claude', 'antigravity': 'agy'}
 RUN_PARENT = 'agent-team'
 STATE_FILE = 'state.json'
 STATE_VERSION = 1
-FINISH_OUTCOMES = ('done', 'quota', 'failed')
+FINISH_OUTCOMES = ('done', 'quota', 'failed', 'cancelled')
 SNAPSHOT_FIELDS = ('session', 'weekly', 'fable_weekly', 'session_reset_at', 'weekly_reset_at')
 # A record line holds only labels and numbers: no path, no error text, and no task text.
 RECORD_FIELDS = ('run_id', 'worker', 'role', 'round', 'agent', 'model', 'effort', 'pool', 'plan', 'session_model',
@@ -176,6 +176,10 @@ def parse_agy(data) -> dict:
     return pools
 
 
+def orca_command() -> str:
+    return os.environ.get('ORCA_CLI_COMMAND') or 'orca'
+
+
 def _run_json(command: list[str]):
     result = subprocess.run(command, capture_output=True, text=True, timeout=60, check=True)
     return json.loads(result.stdout)
@@ -184,7 +188,7 @@ def _run_json(command: list[str]):
 def read_pools() -> dict:
     pools = {}
     readers = (
-        ([os.environ.get('ORCA_CLI_COMMAND') or 'orca', 'account', 'list', '--json'], parse_orca, ('claude', 'codex')),
+        ([orca_command(), 'account', 'list', '--json'], parse_orca, ('claude', 'codex')),
         (['agy', 'usage', '--json'], parse_agy, ('agy-gemini', 'agy-claude')),
     )
     for command, parse, names in readers:
@@ -345,11 +349,12 @@ def format_models(pools: dict, selected: dict, notes: list[str]) -> str:
     return '\n'.join(lines)
 
 
-def run_checks(pools: dict, find=None, roles_dir: Path = ROLES_DIR) -> list[tuple[bool, str]]:
+def run_checks(pools: dict, find=None, roles_dir: Path | None = None) -> list[tuple[bool, str]]:
     """Check the CLIs, the pools, and the role files. Return (passed, line) for each check."""
     find = find or shutil.which
+    roles_dir = roles_dir or ROLES_DIR
     results = []
-    for name, command in (('orca', os.environ.get('ORCA_CLI_COMMAND') or 'orca'), *((cli, cli) for cli in CLIS)):
+    for name, command in (('orca', orca_command()), *((cli, cli) for cli in CLIS)):
         found = bool(find(command))
         results.append((found, f'cli {name}: ' + ('found on PATH' if found else 'not found on PATH')))
     for name in POOL_NAMES:
@@ -534,7 +539,7 @@ def start_run(run_dir: Path, role: str, session_model: str, pools: dict, task: P
         return 3, format_models(pools, selected, notes)
     choice = selected[role]
     find = find or shutil.which
-    needed = (('orca', os.environ.get('ORCA_CLI_COMMAND') or 'orca'), (AGENT_CLIS[choice['agent']],) * 2)
+    needed = (('orca', orca_command()), (AGENT_CLIS[choice['agent']],) * 2)
     missing = [name for name, command in needed if not find(command)]
     if missing:
         raise RunError(f'Not found on PATH: {", ".join(missing)}')
@@ -560,7 +565,8 @@ def start_run(run_dir: Path, role: str, session_model: str, pools: dict, task: P
     if notes:
         lines += ['Notes:'] + [f'- {note}' for note in notes]
     if spec_path:
-        command = (f"orca orchestration worker-start --environment local --spec-file {shlex.quote(str(spec_path))} "
+        command = (f"{shlex.quote(orca_command())} orchestration worker-start --environment local "
+                   f"--run {shlex.quote(state['orca_run'])} --spec-file {shlex.quote(str(spec_path))} "
                    f"--task-title \"worker-{number} {role}\" --worktree current --agent {choice['agent']} "
                    f"--model {choice['model']}")
         if choice['effort']:

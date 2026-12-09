@@ -382,6 +382,14 @@ class ModelsCommandTests(unittest.TestCase):
         self.assertEqual(rows, ['plan-review', 'code-review', 'implement', 'edit', 'orchestrate'])
         self.assertIn('claude-fable-5-2', out)
 
+    def test_a_suffixed_session_model_goes_through_the_parser_and_the_fable_window_decides(self):
+        argv = ('--role', 'orchestrate', '--session-model', 'claude-fable-5-2[1m]')
+        self.assertEqual(self.run_models(with_claude(fable_weekly=90), *argv)[0], 3)
+        self.assertEqual(self.run_models(with_claude(fable_weekly=95), *argv)[0], 3)
+        code, out, _ = self.run_models(with_claude(fable_weekly=89), *argv)
+        self.assertEqual(code, 0)
+        self.assertIn('claude-fable-5-2[1m]', out)
+
     def test_orchestrate_role_exits_with_3_when_blocked(self):
         code, out, _ = self.run_models(pools(claude=(95, 10)), '--role', 'orchestrate', '--session-model', 'claude-fable-5-2')
         self.assertEqual(code, 3)
@@ -469,6 +477,15 @@ class CheckTests(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(len(lines), 12)
         self.assertTrue(all(line.startswith('ok  ') for line in lines))
+
+    def test_command_fails_with_1_when_only_a_role_file_is_missing(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ('common', 'implementer', 'reviewer'):
+                (Path(folder) / f'{name}.md').write_text('rules', encoding='utf-8')
+            with mock.patch.object(team, 'ROLES_DIR', Path(folder)):
+                code, lines = self.run_command(pools(), ('orca', 'agy', 'claude', 'codex'))
+        self.assertEqual(code, 1)
+        self.assertEqual([line for line in lines if not line.startswith('ok')], ['FAIL  role file editor.md: missing'])
 
     def test_command_prints_fail_lines_and_exits_with_1(self):
         current = {**pools(), 'codex': team._pool(error='orca failed')}
@@ -973,6 +990,58 @@ class RunSafetyTests(RunTestCase):
                 mock.patch.object(team.shutil, 'rmtree', side_effect=lambda path: order.append('rmtree')):
             team.close_run(self.run_dir, False, pools(), self.records)
         self.assertEqual(order, ['fsync', 'rmtree'])
+
+
+class OrcaCommandTests(RunTestCase):
+    def test_start_prints_the_orca_executable_and_the_run_from_state(self):
+        self.init()
+        for env, executable in (({'ORCA_CLI_COMMAND': ''}, 'orca'),
+                                ({'ORCA_CLI_COMMAND': '/opt/my orca/orca'}, "'/opt/my orca/orca'")):
+            with self.subTest(executable=executable), mock.patch.dict(os.environ, env):
+                found = []
+                text = self.start('edit', task=self.task, find=lambda command: found.append(command) or command)[1]
+                self.assertEqual(found[0], env['ORCA_CLI_COMMAND'] or 'orca')
+                command = text.splitlines()[-1]
+                self.assertTrue(command.startswith(f'{executable} orchestration worker-start --environment local '
+                                                   '--run run_trial --spec-file '), command)
+
+    def test_the_run_value_is_quoted(self):
+        code, _ = team.init_run(self.run_dir, 'claude-sonnet-5-5', 'run one; x', pools())
+        self.assertEqual(code, 0)
+        text = self.start('edit', task=self.task)[1]
+        self.assertIn("--run 'run one; x' --spec-file", text)
+
+    def test_the_same_helper_serves_the_usage_reader_and_the_checks(self):
+        commands = []
+        with mock.patch.dict(os.environ, {'ORCA_CLI_COMMAND': 'custom-orca'}), \
+                mock.patch.object(team, '_run_json', side_effect=lambda command: commands.append(command) or {}):
+            team.read_pools()
+        self.assertEqual(commands[0][0], 'custom-orca')
+        asked = []
+        with mock.patch.dict(os.environ, {'ORCA_CLI_COMMAND': 'custom-orca'}):
+            team.run_checks(pools(), lambda command: asked.append(command) or command)
+        self.assertEqual(asked[0], 'custom-orca')
+        with mock.patch.dict(os.environ, {'ORCA_CLI_COMMAND': ''}):
+            self.assertEqual(team.orca_command(), 'orca')
+
+
+class CancelledOutcomeTests(RunTestCase):
+    def test_a_cancelled_entry_is_recorded_and_lets_close_run_without_abandon(self):
+        self.init()
+        self.start('edit')
+        self.start('code-review')
+        self.finish(1, 'cancelled')
+        self.finish(2, 'done')
+        self.assertEqual({line['worker']: line['outcome'] for line in self.lines()}, {1: 'cancelled', 2: 'done'})
+        self.assertEqual(team.close_run(self.run_dir, False, pools(), self.records)[0], 0)
+        self.assertFalse(self.run_dir.exists())
+
+    def test_the_command_accepts_cancelled_and_still_refuses_abandoned(self):
+        self.init()
+        self.start('edit')
+        self.assertEqual(self.call('finish', str(self.run_dir), '1', '--outcome', 'cancelled')[0], 0)
+        self.assertEqual(self.call('finish', str(self.run_dir), '1', '--outcome', 'abandoned')[0], 2)
+        self.assertEqual(self.call('finish', str(self.run_dir), '1', '--outcome', 'done')[0], 1)
 
 
 class RunCommandTests(RunTestCase):
