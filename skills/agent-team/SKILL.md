@@ -141,7 +141,7 @@ A worker can stop without `worker_done`, for example because of a quota limit or
 3. Check that the current branch is the plan's branch. Run `git status` and `git log <starting commit>..HEAD`.
 4. Save every uncommitted change that the user did not approve at the start. The Context section of the task lists the approved changes. Use `git stash push --include-untracked -m "<message>" -- <files>`, where `<files>` are all changed files that are not approved. Never delete them. Name the stash in the final report. Then run `git status --short` and confirm that only approved changes remain.
 5. Run the plan's verification commands on `HEAD`, and write the result to `decisions.md`. If an approved change is in a file that the verification uses, write in `decisions.md` that the result is not proof about `HEAD`. If the verification fails, tell the user.
-6. Write a new task file that lists the finished commits, the remaining plan items, and the stash as unverified material. Run `python3 -I <skill-dir>/scripts/team.py models --role <role> --session-model <your own model ID>` first. It changes nothing. If it shows the agent and model that just stopped, ask the user before you run `start`. Then run `start` again with the same role and round. If the user declines after `start` recorded the entry, run `finish <n> --outcome cancelled`.
+6. Write a new task file that lists the finished commits, the remaining plan items, and the stash as unverified material. Run `start` again with the same role, the same round, and the same flags as before (for example `--allow-unknown`, if the user allowed it). Before you run the printed command, compare the printed agent and model with the worker that stopped. If they are the same and the user has not approved a new start on that model, ask the user first. If the user declines, run `finish <n> --outcome cancelled` for the new entry.
 
 A reviewer changes no file. For a reviewer, only items 1, 2, and 6 apply, and the task file is the same as before.
 
@@ -154,15 +154,19 @@ Before you run `close --abandon`, run `orca orchestration worker-list --environm
 Use this when the user continues a run from "Before you start".
 
 1. Read `state.json` in the run directory, and bind the Orca Run with `orca orchestration run-use --environment local --id <orca_run>`, where `<orca_run>` is the value in `state.json`.
-2. If `plan.md` does not exist, the earlier session stopped before the plan. Continue at step 1 of "Steps".
-3. Read `plan.md` and `decisions.md`. Run `orca orchestration task-list --environment local --run <orca_run>` and `orca orchestration worker-list --environment local --run <orca_run>`. A task title carries the worker number (`worker-<n> <role>`). `worker-list` gives the Dispatch ID and the state of each task.
-4. For each worker in `state.json` without finish data, choose one case:
+2. If `plan.md` does not exist, the earlier session stopped before the plan, and maybe before the checks of the working tree. Do items 3, 4, and 6 of "Before you start" again. Then continue at step 1 of "Steps".
+3. Read `plan.md`. Check that the current branch is the plan's branch and that the index is empty (`git branch --show-current` and `git status`). If the branch is different or the index holds staged changes, ask the user and start or cancel nothing. Every worker runs in the current checkout, so a worker that you start on the wrong branch changes the wrong files.
+4. Read `decisions.md`. Then run these three commands:
+   - `orca orchestration task-list --environment local --run <orca_run>` lists the tasks. A task title carries the worker number (`worker-<n> <role>`).
+   - `orca orchestration worker-list --environment local --run <orca_run>` shows for each worker its `dispatchId`, `taskId`, `state`, and `liveness`.
+   - `orca orchestration inbox --environment local --terminal run:<orca_run> --limit 50 --full` lists the messages to the coordinator, also the ones that an earlier session already handled. Each `worker_done` message has a payload line with `taskId`, `dispatchId`, `outcome`, and `reportPath`.
+5. For each worker in `state.json` without finish data, test the cases below in the given order, and use the first one that applies. A worker that reported can still show `liveness=live` for a short time, so look at the inbox before the liveness.
    - Orca has no task with that title. The `worker-start` command never reached Orca. Run `finish <n> --outcome cancelled`, and run `start` again when you reach that step.
-   - Orca shows that the worker reported (`state=succeeded`). Read its report with `orca orchestration worker-read --environment local --dispatch <id>`, check the result as in "Check worker results", record the decisions, and run `finish` with `done`. Do not treat it as a stopped worker.
-   - The worker still runs. Wait for its report, and start nothing else.
-   - The worker stopped without a report. Follow "When a worker stops early".
+   - The inbox has a `worker_done` message whose payload names the worker's Dispatch ID. Read the message and the report file that `reportPath` names. If the payload says `"outcome":"succeeded"`, check the result as in "Check worker results", record the decisions, and run `finish` with `done`. If the worker reports a failure, run `finish` with `failed` (or with `quota` when the report names a quota limit), and continue with items 3 to 6 of "When a worker stops early" (for a reviewer, only item 6). Do not treat a worker that reported as a worker that stopped without a report.
+   - The inbox has no `worker_done` message for the worker, and `worker-list` shows `liveness=live`. The worker still runs. Wait for its report, and start nothing else.
+   - The inbox has no `worker_done` message for the worker, and Orca shows that it exited. The worker stopped without a report. Follow "When a worker stops early". Use `worker-read` only here, to diagnose a worker that sent no report.
    - You cannot tell which case applies. Ask the user, and start nothing.
-5. Decide which steps are done from `decisions.md`, the role and round of each finished worker, and `git log`. Continue at the first step that is not done. Pass your own current model ID to `start`.
+6. Decide which steps are done from `decisions.md`, the role and round of each finished worker, and `git log`. Continue at the first step that is not done. Pass your own current model ID to `start`.
 
 ## Final check
 

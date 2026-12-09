@@ -16,7 +16,7 @@ Every worker also receives [`common.md`](skills/agent-team/roles/common.md): lan
 
 ## Quota
 
-Personal plans have 5-hour and weekly limits. Before each worker starts, `scripts/team.py init` and `scripts/team.py start` read the current usage from `orca account list --json` and `agy usage --json`, and they pick the model for each role. `models` shows the same table and changes nothing:
+Personal plans have 5-hour and weekly limits. `scripts/team.py init` runs once at the start of a run, and `scripts/team.py start` runs before each worker. Both read the current usage from `orca account list --json` and `agy usage --json`, and both pick the model for each role. `models` shows the same table and changes nothing:
 
 - At 70% weekly usage, a role moves to its cheaper choice. The implementer moves to Antigravity's separate Claude quota, so that the Claude quota stays available for the orchestrator.
 - At 90% usage in either window, a pool is not used. If a role has no usable choice, the orchestrator stops and asks you.
