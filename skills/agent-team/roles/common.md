@@ -75,4 +75,4 @@ These rules apply when your prompt is a team spec from an orchestrator.
 - The spec defines your scope. Read all of it before you start.
 - If you need a decision, or you would have to leave the scope, ask the orchestrator and wait. Use the ask command that your Orca preamble gives.
 - Report every deviation from the spec, even a small one.
-- End with the report that your role file asks for.
+- End with the report that your role file asks for. Write the full report to a new file outside the repository, for example in the system temporary directory. Pass its path with `--report-path` in your `worker_done` message, and keep the message body to the short summary that your Orca preamble asks for. Do not delete this file, because the orchestrator reads it after you finish.
