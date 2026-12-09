@@ -70,7 +70,7 @@ SNAPSHOT_FIELDS = ('session', 'weekly', 'fable_weekly', 'session_reset_at', 'wee
 RECORD_FIELDS = ('run_id', 'worker', 'role', 'round', 'agent', 'model', 'effort', 'pool', 'plan', 'source',
                  'session_model', 'started_at', 'finished_at', 'outcome', 'findings', 'accepted', 'rejected',
                  'before', 'after')
-# A run that an older script started has workers without these fields, so they stay optional.
+# Workers from an older script lack these fields, so they stay optional.
 OPTIONAL_FIELDS = ('source',)
 REQUIRED_SECTIONS = ('## Goal', '## Context', '## Scope', '## Verify', '## Deliverable')
 BANNED_CHARACTERS = {'\u2014': 'an em dash', '\u00b7': 'a middle dot'}
@@ -268,7 +268,7 @@ def _uses_fable(pool_name: str, model: str) -> bool:
 def choose(pools: dict, allow_unknown: bool = False, chosen: dict | None = None) -> tuple[dict, list[str]]:
     """Return the selected candidate per worker role (None means ask the user) and notes.
 
-    `chosen` maps a role to the one candidate that the user picked. It replaces the table candidates of that role.
+    `chosen` maps a role to the candidate the user picked, replacing that role's table candidates.
     """
     selected = {}
     notes = pool_notes(pools)
@@ -568,7 +568,7 @@ def init_run(run_dir: Path, session_model: str, orca_run: str, pools: dict,
 
 
 def user_candidate(agent: str, model: str, effort: str | None) -> tuple:
-    """Return the candidate for a model that the user chose, with the pool that its quota comes from."""
+    """Return the candidate for a model the user chose, with its quota pool."""
     if agent != 'antigravity':
         pool = agent
     elif model.startswith('gemini-'):
@@ -586,7 +586,7 @@ def start_run(run_dir: Path, role: str, session_model: str, pools: dict, task: P
               agent: str | None = None, model: str | None = None, effort: str | None = None) -> tuple[int, str]:
     """Pick the model for one worker and record it in state.json. Return (exit code, text).
 
-    With `agent` and `model`, the user's model is used for this one worker instead of the role table.
+    With `agent` and `model`, use the user's model for this worker instead of the role table.
     """
     if role not in ROLES:
         raise RunError(f'Unknown role {role!r}. Choose from: {", ".join(ROLES)}')
@@ -636,7 +636,7 @@ def start_run(run_dir: Path, role: str, session_model: str, pools: dict, task: P
 
 
 def _record(state: dict, worker: dict) -> dict:
-    # A worker from an older script has no source. Leaving the field out keeps its line equal to the old line.
+    # Omit missing optional fields so a worker from an older script still matches its old record line.
     fields = [field for field in RECORD_FIELDS if field in worker or field not in OPTIONAL_FIELDS]
     return {field: state['run_id'] if field == 'run_id' else worker.get(field) for field in fields}
 
@@ -746,8 +746,8 @@ def main(argv: list[str] | None = None) -> int:
     start.add_argument('--session-model', type=parse_session_model, required=True)
     start.add_argument('--task', type=Path, help='Task file to build the spec from')
     start.add_argument('--round', type=_count, default=0, dest='round_number', metavar='N', help='Fix round, 0 for the first pass')
-    start.add_argument('--agent', choices=list(AGENT_CLIS), help='Agent for a model that the user chose. Needs --model.')
-    start.add_argument('--model', type=_model_id, help='Model that the user chose, instead of the role table. Needs --agent.')
+    start.add_argument('--agent', choices=list(AGENT_CLIS), help='Agent for a model the user chose. Needs --model.')
+    start.add_argument('--model', type=_model_id, help='Model the user chose instead of the role table. Needs --agent.')
     start.add_argument('--effort', choices=EFFORTS, help='Effort for the chosen model. Not for antigravity.')
     finish = commands.add_parser('finish', parents=[home], help='Record the end of one worker')
     finish.add_argument('run_dir', type=Path)

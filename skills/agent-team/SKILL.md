@@ -18,7 +18,7 @@ Load the `orchestration` skill first and follow its guide for every Orca command
 - `scripts/team.py models`: reads the current quota and shows the agent, model, and effort for each role, and a row for your own quota. It changes nothing.
 - `scripts/team.py check`: checks the CLIs, the usage readings, and the role files. Run it when `init` or `start` fails for an unclear reason.
 - `scripts/team.py init`: creates the run directory with `state.json`.
-- `scripts/team.py start`: picks the model for one worker, or takes the model that the user chose. It records the worker in `state.json` and prints the `worker-start` command.
+- `scripts/team.py start`: picks the model for one worker, or uses the user's choice. It records the worker in `state.json` and prints the `worker-start` command.
 - `scripts/team.py finish`: saves the end of one worker and appends its line to the records file.
 - `scripts/team.py close`: writes the missing record lines and deletes the run directory.
 - `scripts/team.py spec`: checks a task file and writes the full spec for one worker. `start --task` does the same.
@@ -44,7 +44,7 @@ python3 -I <skill-dir>/scripts/team.py start <run-dir> <role> --session-model <y
 
 - Do not choose another model yourself. If the user chooses a model for a worker, follow "A model that the user chooses".
 - If it prints notes about a cheaper model, tell the user in one line.
-- If it exits with code 3, the role or your own quota needs the user. Stop and ask the user. The user can wait for the reset time. If a worker role is blocked, the user can also choose another model for it, as in "A model that the user chooses". A blocked worker role does not block the other steps. If your own quota is blocked, the run stops at that step.
+- If it exits with code 3, the role or your own quota needs the user. Stop and ask the user. The user can wait for the reset time, or choose another model for a blocked worker role (see "A model that the user chooses"). A blocked worker role does not block the other steps. If your own quota is blocked, the run stops at that step.
 - If it exits with code 1, it refused the action (for example, a task file with a missing section, or a CLI that is not on `PATH`). Read the message and fix the cause.
 - If `init` or `start` fails for an unclear reason, run `python3 -I <skill-dir>/scripts/team.py check` and show the user the `FAIL` lines.
 - After each worker report and your decision about it, run `python3 -I <skill-dir>/scripts/team.py finish <run-dir> <worker> --outcome <outcome>`. For a reviewer, add `--findings <n> --accepted <n> --rejected <n>`. The script appends one line to the records file, so run `finish` once for each worker.
@@ -64,10 +64,10 @@ To see the quota without starting a worker, run `python3 -I <skill-dir>/scripts/
 Use this only when the user names a model for one worker. Add `--agent <agent> --model <model>` to that `start` call. The agent is `codex`, `claude`, or `antigravity`. A `claude` model must be a full ID that starts with `claude-`. `--effort <effort>` is optional, and `antigravity` does not take it, because its model ID already has the level.
 
 - The script takes the pool from the agent. For `antigravity`, it takes the pool from the model prefix: `gemini-` uses the Gemini pool, and `claude-` or `gpt-` uses the Claude and GPT pool. It refuses any other Antigravity model with exit code 1.
-- The pool must be below 90% in both windows. The 70% step of the role table does not apply. A `claude-fable-` model on the `claude` pool also needs the Fable weekly window below 90%. `--allow-unknown` works as before, but it never passes a value that is known and at its limit. Exit code 3 records nothing.
-- The script does not check that the model ID exists or that the model supports the effort. Orca or the agent CLI reports a wrong ID when the worker starts, and Orca refuses an effort that the model does not support. If `worker-start` refuses the start before a worker runs, run `finish <n> --outcome cancelled` for that entry, tell the user the message from Orca, and run `start` again with the user's new choice.
-- `start` prints `Source: user`, and `state.json` and the record line hold `source` with the value `user`. A model from the role table has the value `table`.
-- The choice applies only to the `start` call that has the flags. For more workers, pass the flags on each call. The script does not store the choice, so a later session asks the user again.
+- The pool must be below 90% in both windows. The 70% step of the role table does not apply. A `claude-fable-` model on the `claude` pool also needs the Fable weekly window below 90%. `--allow-unknown` works as before, but it never passes a value that is known and at or above its limit. Exit code 3 records nothing.
+- The script does not check that the model ID exists or that the model supports the effort. Orca or the agent CLI reports a wrong ID when the worker starts, and Orca refuses an unsupported effort. If `worker-start` refuses before a worker runs, run `finish <n> --outcome cancelled`, show the user Orca's message, and run `start` again with the user's new choice.
+- `start` prints `Source: user`, and `state.json` and the record line set `source` to `user` (`table` for the role table).
+- The choice applies only to that `start` call. Pass the flags on each call for more workers. The script does not store the choice, so a later session must ask the user again.
 
 ## The orchestrator's own quota
 
@@ -151,7 +151,7 @@ A worker can stop without `worker_done`, for example because of a quota limit or
 3. Check that the current branch is the plan's branch. Run `git status` and `git log <starting commit>..HEAD`.
 4. Save every uncommitted change that the user did not approve at the start. The Context section of the task lists the approved changes. Use `git stash push --include-untracked -m "<message>" -- <files>`, where `<files>` are all changed files that are not approved. Never delete them. Name the stash in the final report. Then run `git status --short` and confirm that only approved changes remain.
 5. Run the plan's verification commands on `HEAD`, and write the result to `decisions.md`. If an approved change is in a file that the verification uses, write in `decisions.md` that the result is not proof about `HEAD`. If the verification fails, tell the user.
-6. Write a new task file that lists the finished commits, the remaining plan items, and the stash as unverified material. Run `start` again with the same role, the same round, and the same flags as before (for example `--allow-unknown`, or `--agent`, `--model`, and `--effort`, if the user allowed or chose them). Before you run the printed command, compare the printed agent and model with the worker that stopped. If they are the same and the user has not approved a new start on that model, ask the user first. The user can approve the same model or choose another one. If the user declines, or chooses another model, run `finish <n> --outcome cancelled` for the new entry. For a chosen model, run `start` again with `--agent` and `--model`, and with `--effort` if the user names one.
+6. Write a new task file that lists the finished commits, the remaining plan items, and the stash as unverified material. Run `start` again with the same role, the same round, and the same flags as before (for example `--allow-unknown`, or `--agent`, `--model`, and `--effort`). Before you run the printed command, compare the printed agent and model with the worker that stopped. If they are the same and the user has not approved a new start on that model, ask the user first. The user can approve the same model or choose another one. If the user declines or chooses another model, run `finish <n> --outcome cancelled` for the new entry. For a new model choice, run `start` again as in "A model that the user chooses".
 
 A reviewer changes no file. For a reviewer, only items 1, 2, and 6 apply, and the task file is the same as before.
 
