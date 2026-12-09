@@ -7,6 +7,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -45,6 +46,10 @@ ROLES = {
 ORCHESTRATE = 'orchestrate'
 FABLE_PREFIX = 'claude-fable-'
 SESSION_MODEL = re.compile(r'claude-[A-Za-z0-9._-]+')
+
+CLIS = ('agy', 'claude', 'codex')
+POOL_NAMES = ('claude', 'codex', 'agy-gemini', 'agy-claude')
+ROLE_FILES = ('common', 'implementer', 'reviewer', 'editor')
 
 SPEC_ROLES = ('implementer', 'reviewer', 'editor')
 REQUIRED_SECTIONS = ('## Goal', '## Context', '## Scope', '## Verify', '## Deliverable')
@@ -324,6 +329,26 @@ def format_models(pools: dict, selected: dict, notes: list[str]) -> str:
     return '\n'.join(lines)
 
 
+def run_checks(pools: dict, find=None, roles_dir: Path = ROLES_DIR) -> list[tuple[bool, str]]:
+    """Check the CLIs, the pools, and the role files. Return (passed, line) for each check."""
+    find = find or shutil.which
+    results = []
+    for name, command in (('orca', os.environ.get('ORCA_CLI_COMMAND') or 'orca'), *((cli, cli) for cli in CLIS)):
+        found = bool(find(command))
+        results.append((found, f'cli {name}: ' + ('found on PATH' if found else 'not found on PATH')))
+    for name in POOL_NAMES:
+        pool = pools.get(name) or _pool(error='no reading')
+        if _is_known(pool):
+            results.append((True, f"pool {name}: known (5-hour {_show(pool['session'])}, weekly {_show(pool['weekly'])})"))
+        else:
+            reason = pool['error'] or f'{_missing_windows(pool)} usage has no valid number'
+            results.append((False, f'pool {name}: {reason}'))
+    for name in ROLE_FILES:
+        found = (roles_dir / f'{name}.md').is_file()
+        results.append((found, f'role file {name}.md: ' + ('found' if found else 'missing')))
+    return results
+
+
 def _classify(lines: list[str]) -> list[tuple[int, str, str]]:
     """Return (line number, text, kind), where kind is 'prose', 'fence', or 'code'."""
     result = []
@@ -390,6 +415,7 @@ def main(argv: list[str] | None = None) -> int:
     models.add_argument('--allow-unknown', action='store_true',
                         help='Select a candidate whose usage is unknown when no known candidate fits')
     models.add_argument('--json', action='store_true', help='Print JSON instead of text')
+    commands.add_parser('check', help='Check the CLIs, the usage readings, and the role files')
     spec = commands.add_parser('spec', help='Write a worker spec: role rules followed by the task')
     spec.add_argument('role', choices=SPEC_ROLES)
     spec.add_argument('task', type=Path, help='Markdown task file')
@@ -404,6 +430,12 @@ def main(argv: list[str] | None = None) -> int:
         else:
             print(format_models(pools, selected, notes))
         return exit_code(selected, args.role)
+
+    if args.command == 'check':
+        results = run_checks(read_pools())
+        for passed, line in results:
+            print(f"{'ok  ' if passed else 'FAIL'}  {line}")
+        return 0 if all(passed for passed, _ in results) else 1
 
     try:
         text = build_spec(args.role, args.task.read_text(encoding='utf-8'))

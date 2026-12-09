@@ -4,7 +4,9 @@ import contextlib
 import importlib.util
 import io
 import json
+import os
 import re
+import tempfile
 import unittest
 from unittest import mock
 from pathlib import Path
@@ -388,6 +390,75 @@ class ModelsCommandTests(unittest.TestCase):
             self.assertIn(key, claude)
         self.assertEqual((claude['fable_weekly'], claude['fable_window']), (5, True))
         self.assertEqual(data['roles']['orchestrate']['model'], 'claude-fable-5-2')
+
+
+class CheckTests(unittest.TestCase):
+    def run_check(self, current, installed=('orca', 'agy', 'claude', 'codex'), roles_dir=None):
+        found = lambda command: command if command in installed else None
+        with mock.patch.dict(os.environ, {'ORCA_CLI_COMMAND': ''}):
+            return team.run_checks(current, found, roles_dir or team.ROLES_DIR)
+
+    def failures(self, results):
+        return [line for passed, line in results if not passed]
+
+    def test_everything_in_place_gives_one_passing_line_per_check(self):
+        results = self.run_check(pools())
+        self.assertEqual(len(results), 4 + 4 + 4)
+        self.assertEqual(self.failures(results), [])
+
+    def test_a_missing_cli_fails(self):
+        failures = self.failures(self.run_check(pools(), installed=('orca', 'claude', 'codex')))
+        self.assertEqual(failures, ['cli agy: not found on PATH'])
+
+    def test_orca_command_comes_from_the_environment(self):
+        found = lambda command: command if command in ('custom-orca', 'agy', 'claude', 'codex') else None
+        with mock.patch.dict(os.environ, {'ORCA_CLI_COMMAND': 'custom-orca'}):
+            self.assertEqual(self.failures(team.run_checks(pools(), found)), [])
+        with mock.patch.dict(os.environ, {'ORCA_CLI_COMMAND': 'other-orca'}):
+            self.assertEqual(self.failures(team.run_checks(pools(), found)), ['cli orca: not found on PATH'])
+
+    def test_a_pool_with_an_error_fails_with_the_error(self):
+        failures = self.failures(self.run_check({**pools(), 'agy-gemini': team._pool(error='agy failed')}))
+        self.assertEqual(failures, ['pool agy-gemini: agy failed'])
+
+    def test_a_pool_without_a_valid_window_fails_with_the_window(self):
+        for current, window in ((team._pool(None, 20), '5-hour'), (team._pool(20, None), 'weekly'),
+                                (team._pool(None, None), '5-hour and weekly')):
+            with self.subTest(window=window):
+                failures = self.failures(self.run_check({**pools(), 'codex': current}))
+                self.assertEqual(failures, [f'pool codex: {window} usage has no valid number'])
+
+    def test_a_missing_pool_fails(self):
+        current = pools()
+        del current['agy-claude']
+        self.assertEqual(self.failures(self.run_check(current)), ['pool agy-claude: no reading'])
+
+    def test_a_missing_role_file_fails(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name in ('common', 'implementer', 'reviewer'):
+                (Path(folder) / f'{name}.md').write_text('rules', encoding='utf-8')
+            failures = self.failures(self.run_check(pools(), roles_dir=Path(folder)))
+        self.assertEqual(failures, ['role file editor.md: missing'])
+
+    def run_command(self, current, installed):
+        out = io.StringIO()
+        with mock.patch.object(team, 'read_pools', return_value=current), \
+                mock.patch.object(team.shutil, 'which', side_effect=lambda command: command in installed or None), \
+                mock.patch.dict(os.environ, {'ORCA_CLI_COMMAND': ''}), contextlib.redirect_stdout(out):
+            return team.main(['check']), out.getvalue().splitlines()
+
+    def test_command_prints_ok_lines_and_exits_with_0(self):
+        code, lines = self.run_command(pools(), ('orca', 'agy', 'claude', 'codex'))
+        self.assertEqual(code, 0)
+        self.assertEqual(len(lines), 12)
+        self.assertTrue(all(line.startswith('ok  ') for line in lines))
+
+    def test_command_prints_fail_lines_and_exits_with_1(self):
+        current = {**pools(), 'codex': team._pool(error='orca failed')}
+        code, lines = self.run_command(current, ('orca', 'claude', 'codex'))
+        self.assertEqual(code, 1)
+        self.assertEqual([line for line in lines if line.startswith('FAIL')],
+                         ['FAIL  cli agy: not found on PATH', 'FAIL  pool codex: orca failed'])
 
 
 class SpecTests(unittest.TestCase):
