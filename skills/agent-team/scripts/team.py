@@ -42,8 +42,7 @@ ROLES = {
     ],
     'implement-hard': [
         ('antigravity', 'gemini-4-neon-high', None, 'agy-gemini', ECONOMY_AT),
-        ('antigravity', 'claude-sonnet-5-5-high', None, 'agy-claude', STOP_AT),
-        ('claude', 'claude-sonnet-5-5', 'high', 'claude', STOP_AT),
+        ('claude', 'claude-opus-5-5', 'high', 'claude', STOP_AT),
         ('antigravity', 'gemini-4-neon-high', None, 'agy-gemini', STOP_AT),
     ],
     'edit': [

@@ -11,17 +11,39 @@ An agent team for one developer on personal plans. You choose the main session t
 | Orchestrator | [`SKILL.md`](skills/agent-team/SKILL.md) | Chosen by you (recommended: Claude `claude-opus-5-5` at `xhigh` effort, or Antigravity `gemini-4-neon-xhigh`) |
 | Plan reviewer | [`reviewer.md`](skills/agent-team/roles/reviewer.md) | Codex `gpt-6.3-astra` (high), or `gpt-6.2-sol` (high) when Codex quota is low |
 | Implementer (`implement`) | [`implementer.md`](skills/agent-team/roles/implementer.md) | Antigravity `gemini-helium-high`, then Antigravity `claude-sonnet-5-5-high`, then Claude `claude-sonnet-5-5` (high), then Antigravity `gemini-helium-high` up to 90% |
-| Hard implementer (`implement-hard`) | [`implementer.md`](skills/agent-team/roles/implementer.md) | Antigravity `gemini-4-neon-high`, then Antigravity `claude-sonnet-5-5-high`, then Claude `claude-sonnet-5-5` (high), then Antigravity `gemini-4-neon-high` up to 90% |
+| Hard implementer (`implement-hard`) | [`implementer.md`](skills/agent-team/roles/implementer.md) | Antigravity `gemini-4-neon-high`, then Claude `claude-opus-5-5` (high), then Antigravity `gemini-4-neon-high` up to 90% |
 | Code reviewer | [`reviewer.md`](skills/agent-team/roles/reviewer.md) | Codex `gpt-6.2-sol` (high) |
 | Editor | [`editor.md`](skills/agent-team/roles/editor.md) | Antigravity `gemini-4-neon-medium`, or `gemini-4-carbon-medium` when Gemini quota is low |
 
 Every worker also receives [`common.md`](skills/agent-team/roles/common.md): language, comments, evidence, safety, Git, and scope rules.
 
+## Install
+
+Requirements: Python 3.9 or later, Orca, Claude Code, the Codex CLI, and the Antigravity CLI (`agy`), each signed in.
+
+```sh
+python3 install.py --dry-run
+python3 install.py
+```
+
+The installer creates two links:
+
+- `~/.claude/skills/agent-team` points to `skills/agent-team`, so Claude Code loads the skill.
+- `~/.gemini/config/plugins/agent-rangers` points to `agy-plugin`, so Antigravity loads `common.md` in every project, also outside a team run.
+
+It moves an existing entry at either path to `~/.local/state/agent-rangers/backups/`. Claude Code and Codex already load the same language and comment rules from `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, so the installer does not change those files.
+
+To remove the links, run `python3 install.py --uninstall`.
+
+## Use
+
+In any AI agent that has the `agent-team` skill installed, type `/agent-team` and describe the task, or ask to run a task with the team.
+
 ## Quota
 
 Personal plans have 5-hour and weekly limits. `scripts/team.py init` runs once at the start of a run, `scripts/team.py start` runs before each worker, and `scripts/team.py models` shows the table without changing anything. Each command reads the current usage from `orca account list --json` and `agy usage --json` and applies these rules:
 
-- At 70% weekly usage, a role moves to its next choice. `implement` and `implement-hard` try Antigravity's separate Claude pool and then Claude Code, and continue on Gemini up to 90% when Claude is unavailable or exhausted.
+- At 70% weekly usage, a role moves to its next choice. `implement` tries Antigravity's separate Claude pool and then Claude Code, `implement-hard` tries Claude Code, and both continue on Gemini up to 90% when Claude is unavailable or exhausted.
 - At 90% usage in either window, a pool is not used. If a role has no usable choice, the orchestrator stops and asks you.
 - If the usage of a pool cannot be read, or a value is not a valid number, the script skips that pool and uses a later candidate with known usage. The role shows `ASK USER` only when it has no such candidate, and then the orchestrator asks you. A known value at or above its limit still blocks the pool, even when the other window is unknown. If you allow unknown usage, the orchestrator adds `--allow-unknown`, and the script chooses the first candidate with unknown usage when no known candidate fits.
 
@@ -76,28 +98,6 @@ If a worker stops without a report, for example because of a quota limit, the or
 For a worker that changes files (an implementer or an editor), the orchestrator then uses `git stash` to save every uncommitted change that you did not approve, and never deletes it. It runs the plan's checks on `HEAD`, and it starts a new worker with a task file that lists the finished commits and the remaining items. For a reviewer, the orchestrator starts a new reviewer with the same task. If the script selects the same agent and model that just stopped, the orchestrator asks you first.
 
 In a new session, `/agent-team` finds an unfinished run and asks you whether to continue it or to end it. Before it acts, it compares each unfinished worker with Orca, because a worker may have reported or may still run.
-
-## Install
-
-Requirements: Python 3.9 or later, Orca, Claude Code, the Codex CLI, and the Antigravity CLI (`agy`), each signed in.
-
-```sh
-python3 install.py --dry-run
-python3 install.py
-```
-
-The installer creates two links:
-
-- `~/.claude/skills/agent-team` points to `skills/agent-team`, so Claude Code loads the skill.
-- `~/.gemini/config/plugins/agent-rangers` points to `agy-plugin`, so Antigravity loads `common.md` in every project, also outside a team run.
-
-It moves an existing entry at either path to `~/.local/state/agent-rangers/backups/`. Claude Code and Codex already load the same language and comment rules from `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, so the installer does not change those files.
-
-To remove the links, run `python3 install.py --uninstall`.
-
-## Use
-
-In Claude Code, type `/agent-team` and describe the task, or ask to run a task with the team.
 
 ## Test
 

@@ -203,19 +203,24 @@ class ChooseTests(unittest.TestCase):
         selected, notes = team.choose(pools(codex=(10, 75), agy_gemini=(10, 80)))
         self.assertEqual(models(selected)['plan-review'], 'gpt-6.2-sol')
         self.assertEqual(models(selected)['implement'], 'claude-sonnet-5-5-high')
-        self.assertEqual(models(selected)['implement-hard'], 'claude-sonnet-5-5-high')
+        self.assertEqual(models(selected)['implement-hard'], 'claude-opus-5-5')
         self.assertEqual(models(selected)['edit'], 'gemini-4-carbon-medium')
         self.assertTrue(any('gpt-6.3-astra skipped' in note for note in notes))
 
     def test_implementers_fall_back_from_gemini_to_claude_and_stay_on_gemini_if_claude_is_full(self):
-        for role, gemini_model in (('implement', 'gemini-helium-high'), ('implement-hard', 'gemini-4-neon-high')):
-            with self.subTest(role=role):
-                low = team.choose(pools(agy_gemini=(10, 75)))[0][role]
-                self.assertEqual((low['agent'], low['model'], low['pool']), ('antigravity', 'claude-sonnet-5-5-high', 'agy-claude'))
-                direct = team.choose(pools(agy_gemini=(10, 75), agy_claude=(10, 95)))[0][role]
-                self.assertEqual((direct['agent'], direct['model'], direct['pool']), ('claude', 'claude-sonnet-5-5', 'claude'))
-                stay = team.choose(pools(agy_gemini=(10, 75), agy_claude=(10, 95), claude=(10, 95)))[0][role]
-                self.assertEqual((stay['agent'], stay['model'], stay['pool']), ('antigravity', gemini_model, 'agy-gemini'))
+        low = team.choose(pools(agy_gemini=(10, 75)))[0]['implement']
+        self.assertEqual((low['agent'], low['model'], low['pool']), ('antigravity', 'claude-sonnet-5-5-high', 'agy-claude'))
+        direct = team.choose(pools(agy_gemini=(10, 75), agy_claude=(10, 95)))[0]['implement']
+        self.assertEqual((direct['agent'], direct['model'], direct['pool']), ('claude', 'claude-sonnet-5-5', 'claude'))
+        stay = team.choose(pools(agy_gemini=(10, 75), agy_claude=(10, 95), claude=(10, 95)))[0]['implement']
+        self.assertEqual((stay['agent'], stay['model'], stay['pool']), ('antigravity', 'gemini-helium-high', 'agy-gemini'))
+
+        hard_low = team.choose(pools(agy_gemini=(10, 75)))[0]['implement-hard']
+        self.assertEqual((hard_low['agent'], hard_low['model'], hard_low['effort'], hard_low['pool']),
+                         ('claude', 'claude-opus-5-5', 'high', 'claude'))
+        hard_stay = team.choose(pools(agy_gemini=(10, 75), claude=(10, 95)))[0]['implement-hard']
+        self.assertEqual((hard_stay['agent'], hard_stay['model'], hard_stay['pool']),
+                         ('antigravity', 'gemini-4-neon-high', 'agy-gemini'))
 
     def test_exhausted_pools_ask_the_user(self):
         selected, notes = team.choose(pools(codex=(95, 20), claude=(10, 95), agy_claude=(10, 95), agy_gemini=(10, 95)))
