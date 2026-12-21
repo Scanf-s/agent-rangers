@@ -1,6 +1,6 @@
 ---
 name: agent-team
-description: Run a coding task with an Orca agent team on personal plans. The main session orchestrates. Codex reviews the plan and the code, Claude Sonnet implements, and Antigravity edits comments and documents. A script picks each model from the current quota. Use when the user types /agent-team or asks to run a task with "the team", "this orchestration", or these named agents.
+description: Run a coding task with an Orca agent team on personal plans. The main session orchestrates (Antigravity Gemini or Claude Code). Codex reviews the plan and the code, Antigravity Gemini implements by difficulty (with Claude as fallback), and Antigravity edits comments and documents. A script picks each model from the current quota. Use when the user types /agent-team or asks to run a task with "the team", "this orchestration", or these named agents.
 ---
 
 # Agent team
@@ -71,9 +71,9 @@ Use this only when the user names a model for one worker. Add `--agent <agent> -
 
 ## The orchestrator's own quota
 
-You run on the Claude quota. The implementer also uses it until its usage is high. Fable models have a separate weekly window as well.
+Pass your full session model ID (`gemini-...` or `claude-...`) to `init`, `start`, and `models`. A Gemini session checks the `agy-gemini` pool, which is shared with Gemini workers (`implement`, `implement-hard`, and `edit`). A Claude session checks the `claude` pool, and Fable models have a separate weekly window as well.
 
-- At the start of the run, tell the user in one line your model ID and the Claude usage that `init` printed. For a model ID that starts with `claude-fable-`, include the Fable weekly usage from the notes.
+- At the start of the run, tell the user in one line your model ID and the usage of your own pool that `init` printed. For a model ID that starts with `claude-fable-`, include the Fable weekly usage from the notes.
 - When the notes say that extra usage is on, tell the user that work past the limit is billed.
 - If `start` says that `orchestrate` needs the user, stop at that step and tell the user. The run directory keeps its state, so a later session can continue the run.
 - If `init` says that `orchestrate` needs the user, it creates nothing. Tell the user, and run `init` again after the user decides.
@@ -87,17 +87,17 @@ Run the steps one at a time with `--worktree current`, because every step uses t
 |---|---|---|
 | 1. Plan | none (you) | none |
 | 2. Plan review | `reviewer` | `plan-review` |
-| 3. Implement | `implementer` | `implement` |
+| 3. Implement | `implementer` | `implement` (routine) or `implement-hard` (complex) |
 | 4. Code review | `reviewer` | `code-review` |
-| 5. Fix findings | the last implementer of this run, or a new `implementer` | `implement` |
+| 5. Fix findings | the last implementer of this run, or a new `implementer` | `implement` or `implement-hard` |
 | 6. Edit comments and documents | `editor` | `edit` |
 | 7. Final check and report | none (you) | none |
 
 1. **Plan.** Read the relevant code with read-only commands. Write `plan.md` in the run directory: the goal, the approach, the files to change, the risks, and the verification commands. List open questions separately.
 2. **Plan review.** Start a reviewer with the plan. Check each finding in the code yourself, then update the plan. If the plan still has a design choice or an open question, show the user the options with their pros and cons and your recommendation, and wait for an answer. Otherwise continue without asking.
-3. **Implement.** Start an implementer with the final plan. The implementer commits locally and does not push.
+3. **Implement.** Start an implementer with the final plan. Use `implement` for routine, well-scoped features and fixes. Use `implement-hard` for complex multi-file changes, tricky invariants, or hard bugs. The implementer commits locally and does not push.
 4. **Code review.** Start a reviewer with the commit range, the plan, and the implementer's task file.
-5. **Fix findings.** Check each finding in the code. Write a task file for the fixes. Then run `start` with `implement`, `--task <task-file>`, and `--round <n>`. Use `--round 1` for the first fix round and `--round 2` for the second. If `start` prints the same agent, model, and effort as the last implementer of this run (the effort `-` counts as a value), ignore the printed command and send the task file to that worker with `orca orchestration send --environment local --to dispatch:<id> --subject "<title>" --body-file <task-file>`. Here `<id>` is the Dispatch ID of that worker's last task. Orca opens a closed worker again for this follow-up task. If `send` fails (for example with `agent_prompt_blocked`), release the follow-up as the CLI prints, and run the `worker-start` command that `start` printed. Orca also sends an escalation with a retry command for the failed follow-up. Do not run that command, because its task has only the task file and not the role rules. Use the exact title that `start` printed after `--task-title` (for example `worker-4 implement`) as the subject, because the resume rule finds a worker by this title. Otherwise run the `worker-start` command that `start` printed, because a follow-up task keeps the effort that the worker started with. In both cases it is one worker in `state.json`, and you run `finish` for it. Say which findings you rejected and why. If the fixes change logic, start a short code review of the fix commits with `code-review` and the same `--round <n>` as the fix round. Do at most two fix rounds. If the review of the second round still has an accepted finding of high or medium severity, stop and ask the user.
+5. **Fix findings.** Check each finding in the code. Write a task file for the fixes. Then run `start` with the same implementation role (`implement` or `implement-hard`, or switch when the fix difficulty differs), `--task <task-file>`, and `--round <n>`. Use `--round 1` for the first fix round and `--round 2` for the second. If `start` prints the same agent, model, and effort as the last implementer of this run (the effort `-` counts as a value), ignore the printed command and send the task file to that worker with `orca orchestration send --environment local --to dispatch:<id> --subject "<title>" --body-file <task-file>`. Here `<id>` is the Dispatch ID of that worker's last task. Orca opens a closed worker again for this follow-up task. If `send` fails (for example with `agent_prompt_blocked`), release the follow-up as the CLI prints, and run the `worker-start` command that `start` printed. Orca also sends an escalation with a retry command for the failed follow-up. Do not run that command, because its task has only the task file and not the role rules. Use the exact title that `start` printed after `--task-title` (for example `worker-4 implement`) as the subject, because the resume rule finds a worker by this title. Otherwise run the `worker-start` command that `start` printed, because a follow-up task keeps the effort that the worker started with. In both cases it is one worker in `state.json`, and you run `finish` for it. Say which findings you rejected and why. If the fixes change logic, start a short code review of the fix commits with `code-review` and the same `--round <n>` as the fix round. Do at most two fix rounds. If the review of the second round still has an accepted finding of high or medium severity, stop and ask the user.
 6. **Edit.** Skip this step if no comment or document changed. Otherwise start an editor with the starting commit, the final commit range, and the list of files with comments or documents. Say which program output, such as help text, it may change.
 7. **Final check and report.** See the sections below.
 

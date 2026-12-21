@@ -1,14 +1,15 @@
 # Agent Rangers
 
-An agent team for one developer on personal plans. The main Claude Code session plans the work and starts workers through [Orca](https://orca.dev). Codex reviews the plan and the code, Claude Sonnet implements, and Antigravity edits comments and documents. Every worker receives written rules for its role, so you do not need to repeat your preferences.
+An agent team for one developer on personal plans. The main session (Antigravity `gemini-4-neon-xhigh` or Claude Code) plans the work and starts workers through [Orca](https://orca.dev). Codex reviews the plan and the code, Antigravity Gemini implements by task difficulty (with Claude kept as fallback candidates), and Antigravity edits comments and documents. Every worker receives written rules for its role, so you do not need to repeat your preferences.
 
 ## Roles
 
 | Role | Rule file | Agent and model |
 |---|---|---|
-| Orchestrator | [`SKILL.md`](skills/agent-team/SKILL.md) | The main Claude Code session |
-| Plan reviewer | [`reviewer.md`](skills/agent-team/roles/reviewer.md) | Codex `gpt-6.2-astra` (high), or `gpt-6.2-sol` (high) when Codex quota is low |
-| Implementer | [`implementer.md`](skills/agent-team/roles/implementer.md) | Claude `claude-sonnet-5-5` (high), or Antigravity `claude-sonnet-5-5-high` when Claude quota is low |
+| Orchestrator | [`SKILL.md`](skills/agent-team/SKILL.md) | The main Antigravity (`gemini-4-neon-xhigh`) or Claude Code session |
+| Plan reviewer | [`reviewer.md`](skills/agent-team/roles/reviewer.md) | Codex `gpt-6.3-astra` (high), or `gpt-6.2-sol` (high) when Codex quota is low |
+| Implementer (`implement`) | [`implementer.md`](skills/agent-team/roles/implementer.md) | Antigravity `gemini-helium-high`, then Antigravity `claude-sonnet-5-5-high`, then Claude `claude-sonnet-5-5` (high), then Antigravity `gemini-helium-high` up to 90% |
+| Hard implementer (`implement-hard`) | [`implementer.md`](skills/agent-team/roles/implementer.md) | Antigravity `gemini-4-neon-high`, then Antigravity `claude-sonnet-5-5-high`, then Claude `claude-sonnet-5-5` (high), then Antigravity `gemini-4-neon-high` up to 90% |
 | Code reviewer | [`reviewer.md`](skills/agent-team/roles/reviewer.md) | Codex `gpt-6.2-sol` (high) |
 | Editor | [`editor.md`](skills/agent-team/roles/editor.md) | Antigravity `gemini-4-neon-medium`, or `gemini-4-carbon-medium` when Gemini quota is low |
 
@@ -18,17 +19,17 @@ Every worker also receives [`common.md`](skills/agent-team/roles/common.md): lan
 
 Personal plans have 5-hour and weekly limits. `scripts/team.py init` runs once at the start of a run, `scripts/team.py start` runs before each worker, and `scripts/team.py models` shows the table without changing anything. Each command reads the current usage from `orca account list --json` and `agy usage --json` and applies these rules:
 
-- At 70% weekly usage, a role moves to its cheaper choice. The implementer moves to Antigravity's separate Claude quota, so that the Claude quota stays available for the orchestrator.
+- At 70% weekly usage, a role moves to its next choice. `implement` and `implement-hard` try Antigravity's separate Claude pool and then Claude Code, and continue on Gemini up to 90% when Claude is unavailable or exhausted.
 - At 90% usage in either window, a pool is not used. If a role has no usable choice, the orchestrator stops and asks you.
 - If the usage of a pool cannot be read, or a value is not a valid number, the script skips that pool and uses a later candidate with known usage. The role shows `ASK USER` only when it has no such candidate, and then the orchestrator asks you. A known value at or above its limit still blocks the pool, even when the other window is unknown. If you allow unknown usage, the orchestrator adds `--allow-unknown`, and the script chooses the first candidate with unknown usage when no known candidate fits.
 
-The orchestrator is the main Claude Code session, so it uses the Claude quota too. The `orchestrate` row of `models` checks the Claude pool for it with the 90% limit. When the session is a Fable model (an ID that starts with `claude-fable-`), it also checks the separate Fable weekly window. If the row says `ASK USER`, the run stops until you decide. When the Claude account has extra usage turned on, the notes say that work past the limit is billed.
+The orchestrator is the main session, so it uses the pool that matches its model. The `orchestrate` row of `models` checks the `agy-gemini` pool for a `gemini-` session model, or the `claude` pool for a `claude-` session model (or when `--session-model` is omitted), each with the 90% limit. When the session is a Fable model (an ID that starts with `claude-fable-`), it also checks the separate Fable weekly window. If the row says `ASK USER`, the run stops until you decide. When the Claude account has extra usage turned on, the notes say that work past the limit is billed.
 
 ```sh
 python3 -I skills/agent-team/scripts/team.py models --session-model <your full model ID>
 ```
 
-`--session-model` takes the full model ID, such as `claude-sonnet-5-5`. A short alias is refused.
+`--session-model` takes a full Claude or Gemini model ID, such as `gemini-4-neon-xhigh` or `claude-sonnet-5-5`. A short alias is refused.
 
 You can choose the model for one worker. Tell the orchestrator the agent and the model, and it passes `--agent` and `--model` to `start`. You can also name an effort, and the orchestrator passes `--effort`, except for Antigravity, whose model ID carries the level. The model's pool must still be below 90% in both windows (and the Fable weekly window for `claude-fable-` models on Claude). The choice applies to that worker only.
 
@@ -44,7 +45,7 @@ python3 -I skills/agent-team/scripts/team.py check
 
 1. The orchestrator writes a plan, and a reviewer checks it.
 2. If the plan has a design choice or an open question, the orchestrator asks you. Otherwise it continues.
-3. The implementer writes the code, adds tests, and commits locally.
+3. The implementer writes the code, adds tests, and commits locally. Use `implement` for routine features and fixes, and `implement-hard` for complex changes.
 4. A reviewer checks the commits. The orchestrator checks each finding in the code and sends the accepted ones back to the implementer.
 5. The editor edits the changed comments and documents.
 6. The orchestrator runs the final checks and reports. Nothing is pushed unless you ask.
@@ -61,7 +62,7 @@ A line holds labels and numbers only: the run ID, the worker number, the role, t
 
 The usage difference between `before` and `after` is only approximate:
 
-- The Claude pool is shared with the orchestrator, so the difference includes the orchestrator's own use.
+- The orchestrator's pool (`agy-gemini` for a `gemini-` session model, or `claude` for a `claude-` session model) is shared with the orchestrator, so the difference in that pool includes the orchestrator's own use.
 - Orca reports whole percent values.
 - A window can reset while a worker runs.
 - A difference in a shared pool cannot be added up as the use of one worker.

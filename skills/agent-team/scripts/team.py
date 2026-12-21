@@ -26,18 +26,25 @@ STOP_AT = 90
 # and below STOP_AT in the 5-hour window. A candidate is (agent, model, effort, pool, weekly limit).
 ROLES = {
     'plan-review': [
-        ('codex', 'gpt-6.2-astra', 'high', 'codex', ECONOMY_AT),
+        ('codex', 'gpt-6.3-astra', 'high', 'codex', ECONOMY_AT),
         ('codex', 'gpt-6.2-sol', 'high', 'codex', STOP_AT),
     ],
     'code-review': [
         ('codex', 'gpt-6.2-sol', 'high', 'codex', STOP_AT),
     ],
-    # The orchestrator also runs on the Claude quota, so the implementer moves to
-    # Antigravity's separate Claude quota before the Claude quota runs low.
+    # Gemini runs first so coding works without Claude, and Claude stays as a fallback
+    # when Gemini usage is high or unavailable.
     'implement': [
-        ('claude', 'claude-sonnet-5-5', 'high', 'claude', ECONOMY_AT),
+        ('antigravity', 'gemini-helium-high', None, 'agy-gemini', ECONOMY_AT),
         ('antigravity', 'claude-sonnet-5-5-high', None, 'agy-claude', STOP_AT),
         ('claude', 'claude-sonnet-5-5', 'high', 'claude', STOP_AT),
+        ('antigravity', 'gemini-helium-high', None, 'agy-gemini', STOP_AT),
+    ],
+    'implement-hard': [
+        ('antigravity', 'gemini-4-neon-high', None, 'agy-gemini', ECONOMY_AT),
+        ('antigravity', 'claude-sonnet-5-5-high', None, 'agy-claude', STOP_AT),
+        ('claude', 'claude-sonnet-5-5', 'high', 'claude', STOP_AT),
+        ('antigravity', 'gemini-4-neon-high', None, 'agy-gemini', STOP_AT),
     ],
     'edit': [
         ('antigravity', 'gemini-4-neon-medium', None, 'agy-gemini', ECONOMY_AT),
@@ -49,6 +56,7 @@ ROLES = {
 ORCHESTRATE = 'orchestrate'
 FABLE_PREFIX = 'claude-fable-'
 SESSION_MODEL = re.compile(r'claude-\S+')
+GEMINI_SESSION_MODEL = re.compile(r'gemini-\S+')
 # A chosen model stays a plain label in state.json and in the record line, and it cannot become an Orca flag.
 MODEL_ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9._:\[\]-]*')
 EFFORTS = ('low', 'medium', 'high', 'xhigh', 'max')
@@ -58,7 +66,10 @@ POOL_NAMES = ('claude', 'codex', 'agy-gemini', 'agy-claude')
 ROLE_FILES = ('common', 'implementer', 'reviewer', 'editor')
 
 SPEC_ROLES = ('implementer', 'reviewer', 'editor')
-WORKER_SPEC_ROLE = {'plan-review': 'reviewer', 'code-review': 'reviewer', 'implement': 'implementer', 'edit': 'editor'}
+WORKER_SPEC_ROLE = {
+    'plan-review': 'reviewer', 'code-review': 'reviewer',
+    'implement': 'implementer', 'implement-hard': 'implementer', 'edit': 'editor',
+}
 AGENT_CLIS = {'codex': 'codex', 'claude': 'claude', 'antigravity': 'agy'}
 
 RUN_PARENT = 'agent-team'
@@ -315,20 +326,27 @@ def choose(pools: dict, allow_unknown: bool = False, chosen: dict | None = None)
 
 
 def parse_session_model(value: str) -> str:
-    """Accept a full Claude model ID. An alias such as `fable` cannot be matched to a usage window."""
-    if not SESSION_MODEL.fullmatch(value):
+    """Accept a full Claude or Gemini model ID. An alias such as `fable` or `neon` cannot be matched to a usage window."""
+    if not (SESSION_MODEL.fullmatch(value) or GEMINI_SESSION_MODEL.fullmatch(value)):
         raise argparse.ArgumentTypeError(
-            f'{value!r} is not a full Claude model ID. Use the full ID that starts with "claude-", '
-            f'for example {FABLE_PREFIX}5-2.')
+            f'{value!r} is not a full Claude or Gemini model ID. Use the full ID that starts with '
+            f'"claude-" or "gemini-", for example {FABLE_PREFIX}5-2 or gemini-4-neon-xhigh.')
     return value
+
+
+def _orchestrator_target(session_model: str | None) -> tuple[str, str]:
+    if session_model and session_model.startswith('gemini-'):
+        return 'antigravity', 'agy-gemini'
+    return 'claude', 'claude'
 
 
 def choose_orchestrator(pools: dict, session_model: str | None = None,
                         allow_unknown: bool = False) -> tuple[dict | None, list[str]]:
-    """Check the Claude pool for the orchestrator. Return the row (None means ask the user) and notes."""
-    pool = pools.get('claude') or _pool(error='missing')
-    fable = bool(session_model) and session_model.startswith(FABLE_PREFIX)
-    row = {'agent': 'claude', 'model': session_model or '(this session)', 'effort': None, 'pool': 'claude'}
+    """Check the orchestrator session's quota pool. Return the row (None means ask the user) and notes."""
+    agent, pool_name = _orchestrator_target(session_model)
+    pool = pools.get(pool_name) or _pool(error='missing')
+    fable = pool_name == 'claude' and bool(session_model) and session_model.startswith(FABLE_PREFIX)
+    row = {'agent': agent, 'model': session_model or '(this session)', 'effort': None, 'pool': pool_name}
     notes = []
     blockers = []
     reason = _blocker(pool, STOP_AT)
@@ -345,13 +363,13 @@ def choose_orchestrator(pools: dict, session_model: str | None = None,
     if fable_unknown:
         unknown.append(fable_unknown)
     if blockers:
-        notes.append(f'{ORCHESTRATE}: claude {"; ".join(blockers)}. Next step: ask the user.')
+        notes.append(f'{ORCHESTRATE}: {pool_name} {"; ".join(blockers)}. Next step: ask the user.')
         return None, notes
     if unknown and allow_unknown:
-        notes.append(f'{ORCHESTRATE}: claude {"; ".join(unknown)}. Next step: continue, which the user allowed.')
+        notes.append(f'{ORCHESTRATE}: {pool_name} {"; ".join(unknown)}. Next step: continue, which the user allowed.')
         return row, notes
     if unknown:
-        notes.append(f'{ORCHESTRATE}: claude {"; ".join(unknown)}. '
+        notes.append(f'{ORCHESTRATE}: {pool_name} {"; ".join(unknown)}. '
                      'Next step: ask the user. The user may allow unknown usage with --allow-unknown.')
         return None, notes
     return row, notes
@@ -377,12 +395,12 @@ def format_models(pools: dict, selected: dict, notes: list[str]) -> str:
         pool = pools[name]
         plan = f"  plan: {pool['plan']}" if pool['plan'] else ''
         lines.append(f"  {name:<11} {_show(pool['session']):>6} / {_show(pool['weekly']):>6}{plan}")
-    lines += ['', f"{'Role':<12} {'Agent':<12} {'Model':<24} Effort"]
+    lines += ['', f"{'Role':<15} {'Agent':<12} {'Model':<24} Effort"]
     for role, choice in selected.items():
         if choice is None:
-            lines.append(f'{role:<12} ASK USER')
+            lines.append(f'{role:<15} ASK USER')
         else:
-            lines.append(f"{role:<12} {choice['agent']:<12} {choice['model']:<24} {choice['effort'] or '-'}")
+            lines.append(f"{role:<15} {choice['agent']:<12} {choice['model']:<24} {choice['effort'] or '-'}")
     if notes:
         lines += ['', 'Notes'] + [f'- {note}' for note in notes]
     return '\n'.join(lines)

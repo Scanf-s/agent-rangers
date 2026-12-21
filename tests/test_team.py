@@ -187,8 +187,9 @@ class ChooseTests(unittest.TestCase):
     def test_low_usage_uses_the_first_choice_for_each_role(self):
         selected, notes = team.choose(pools())
         self.assertEqual(models(selected), {
-            'plan-review': 'gpt-6.2-astra', 'code-review': 'gpt-6.2-sol',
-            'implement': 'claude-sonnet-5-5', 'edit': 'gemini-4-neon-medium'})
+            'plan-review': 'gpt-6.3-astra', 'code-review': 'gpt-6.2-sol',
+            'implement': 'gemini-helium-high', 'implement-hard': 'gemini-4-neon-high',
+            'edit': 'gemini-4-neon-medium'})
         self.assertEqual(notes, [])
 
     def test_limits_compare_exact_usage_before_rounding(self):
@@ -201,19 +202,28 @@ class ChooseTests(unittest.TestCase):
     def test_weekly_economy_limit_moves_to_the_cheaper_model(self):
         selected, notes = team.choose(pools(codex=(10, 75), agy_gemini=(10, 80)))
         self.assertEqual(models(selected)['plan-review'], 'gpt-6.2-sol')
+        self.assertEqual(models(selected)['implement'], 'claude-sonnet-5-5-high')
+        self.assertEqual(models(selected)['implement-hard'], 'claude-sonnet-5-5-high')
         self.assertEqual(models(selected)['edit'], 'gemini-4-carbon-medium')
-        self.assertTrue(any('gpt-6.2-astra skipped' in note for note in notes))
+        self.assertTrue(any('gpt-6.3-astra skipped' in note for note in notes))
 
-    def test_implementer_moves_to_antigravity_before_claude_runs_low(self):
-        self.assertEqual(team.choose(pools(claude=(10, 75)))[0]['implement']['agent'], 'antigravity')
-        fallback = team.choose(pools(claude=(10, 75), agy_claude=(10, 95)))[0]['implement']
-        self.assertEqual((fallback['agent'], fallback['model']), ('claude', 'claude-sonnet-5-5'))
+    def test_implementers_fall_back_from_gemini_to_claude_and_stay_on_gemini_if_claude_is_full(self):
+        for role, gemini_model in (('implement', 'gemini-helium-high'), ('implement-hard', 'gemini-4-neon-high')):
+            with self.subTest(role=role):
+                low = team.choose(pools(agy_gemini=(10, 75)))[0][role]
+                self.assertEqual((low['agent'], low['model'], low['pool']), ('antigravity', 'claude-sonnet-5-5-high', 'agy-claude'))
+                direct = team.choose(pools(agy_gemini=(10, 75), agy_claude=(10, 95)))[0][role]
+                self.assertEqual((direct['agent'], direct['model'], direct['pool']), ('claude', 'claude-sonnet-5-5', 'claude'))
+                stay = team.choose(pools(agy_gemini=(10, 75), agy_claude=(10, 95), claude=(10, 95)))[0][role]
+                self.assertEqual((stay['agent'], stay['model'], stay['pool']), ('antigravity', gemini_model, 'agy-gemini'))
 
     def test_exhausted_pools_ask_the_user(self):
-        selected, notes = team.choose(pools(codex=(95, 20), claude=(10, 95), agy_claude=(10, 95)))
+        selected, notes = team.choose(pools(codex=(95, 20), claude=(10, 95), agy_claude=(10, 95), agy_gemini=(10, 95)))
         self.assertIsNone(selected['plan-review'])
         self.assertIsNone(selected['code-review'])
         self.assertIsNone(selected['implement'])
+        self.assertIsNone(selected['implement-hard'])
+        self.assertIsNone(selected['edit'])
         self.assertTrue(any('ask the user' in note for note in notes))
         self.assertIn('ASK USER', team.format_models(pools(), selected, notes))
 
@@ -252,23 +262,29 @@ class ChooseTests(unittest.TestCase):
     def test_allowed_unknown_usage_selects_the_first_unknown_candidate(self):
         current = {**pools(), 'codex': team._pool(error='orca failed')}
         selected, notes = team.choose(current, allow_unknown=True)
-        self.assertEqual(models(selected)['plan-review'], 'gpt-6.2-astra')
+        self.assertEqual(models(selected)['plan-review'], 'gpt-6.3-astra')
         self.assertEqual(models(selected)['code-review'], 'gpt-6.2-sol')
         self.assertTrue(any('with unknown usage' in note for note in notes))
 
     def test_a_known_later_candidate_comes_before_an_allowed_unknown_first_candidate(self):
-        current = {**pools(), 'claude': team._pool(error='orca failed')}
+        current = {**pools(), 'agy-gemini': team._pool(error='agy failed')}
         for allow in (False, True):
             with self.subTest(allow=allow):
-                self.assertEqual(team.choose(current, allow)[0]['implement']['agent'], 'antigravity')
-        both = {**current, 'agy-claude': team._pool(error='agy failed')}
-        self.assertIsNone(team.choose(both)[0]['implement'])
-        self.assertEqual(team.choose(both, allow_unknown=True)[0]['implement']['agent'], 'claude')
+                selected = team.choose(current, allow)[0]['implement']
+                self.assertEqual((selected['agent'], selected['pool']), ('antigravity', 'agy-claude'))
+        no_claude = {**current, 'agy-claude': team._pool(error='agy failed')}
+        self.assertEqual(team.choose(no_claude)[0]['implement']['pool'], 'claude')
+        all_unknown = {**no_claude, 'claude': team._pool(error='orca failed')}
+        self.assertIsNone(team.choose(all_unknown)[0]['implement'])
+        chosen = team.choose(all_unknown, allow_unknown=True)[0]['implement']
+        self.assertEqual((chosen['agent'], chosen['model']), ('antigravity', 'gemini-helium-high'))
 
     def test_a_known_candidate_below_its_limit_beats_unknown_ones_after_a_blocked_first_candidate(self):
-        current = {**pools(claude=(10, 75)), 'agy-claude': team._pool(error='agy failed')}
+        current = {**pools(agy_gemini=(10, 75)), 'agy-claude': team._pool(error='agy failed'),
+                   'claude': team._pool(error='orca failed')}
         selected = team.choose(current)[0]['implement']
-        self.assertEqual((selected['agent'], selected['pool']), ('claude', 'claude'))
+        self.assertEqual((selected['agent'], selected['model'], selected['pool']),
+                         ('antigravity', 'gemini-helium-high', 'agy-gemini'))
 
     def test_extra_usage_is_noted(self):
         current = {**pools(), 'claude': team._pool(10, 10, extra_usage=True)}
@@ -357,12 +373,28 @@ class OrchestratorTests(unittest.TestCase):
         current = {**pools(), 'claude': team._pool(10, 10, extra_usage=True)}
         self.assertIn('claude: extra usage is on, so work past the limit is billed.', team.choose_all(current)[1])
 
-    def test_session_model_must_be_a_full_claude_model_id(self):
+    def test_session_model_must_be_a_full_claude_or_gemini_model_id(self):
         self.assertEqual(team.parse_session_model(self.FABLE), self.FABLE)
         self.assertEqual(team.parse_session_model('claude-fable-5-2[1m]'), 'claude-fable-5-2[1m]')
-        for bad in ('fable', 'sonnet', 'claude-', 'claude', 'gpt-6.2-sol', '', 'claude-fable 5'):
-            with self.subTest(bad=bad), self.assertRaisesRegex(Exception, 'full Claude model ID'):
+        self.assertEqual(team.parse_session_model('gemini-4-neon-xhigh'), 'gemini-4-neon-xhigh')
+        for bad in ('fable', 'sonnet', 'neon', 'claude-', 'gemini-', 'claude', 'gpt-6.2-sol', '', 'claude-fable 5',
+                    'gemini-4 neon'):
+            with self.subTest(bad=bad), self.assertRaisesRegex(Exception, 'full Claude or Gemini model ID'):
                 team.parse_session_model(bad)
+
+    def test_gemini_session_checks_the_agy_gemini_pool(self):
+        model = 'gemini-4-neon-xhigh'
+        claude_down = {**pools(), 'claude': team._pool(error='signed out')}
+        row, notes = team.choose_orchestrator(claude_down, model)
+        self.assertEqual((row['agent'], row['model'], row['pool']), ('antigravity', model, 'agy-gemini'))
+        self.assertEqual(notes, [])
+        for current in (team._pool(90, 10), team._pool(10, 90), team._pool(90, None), team._pool(None, 90)):
+            for allow in (False, True):
+                with self.subTest(current=current, allow=allow):
+                    self.assertIsNone(team.choose_orchestrator({**claude_down, 'agy-gemini': current}, model, allow)[0])
+        unknown = {**claude_down, 'agy-gemini': team._pool(error='agy failed')}
+        self.assertIsNone(team.choose_orchestrator(unknown, model)[0])
+        self.assertIsNotNone(team.choose_orchestrator(unknown, model, allow_unknown=True)[0])
 
 
 class ModelsCommandTests(unittest.TestCase):
@@ -376,12 +408,21 @@ class ModelsCommandTests(unittest.TestCase):
                 code = exit.code
         return code, out.getvalue(), err.getvalue()
 
-    def test_table_has_the_four_worker_rows_and_the_orchestrate_row(self):
+    def test_table_has_the_worker_rows_and_the_orchestrate_row(self):
         code, out, _ = self.run_models(pools(), '--session-model', 'claude-fable-5-2')
         self.assertEqual(code, 0)
         rows = [line.split()[0] for line in out.split('\nRole')[1].splitlines()[1:] if line.strip()]
-        self.assertEqual(rows, ['plan-review', 'code-review', 'implement', 'edit', 'orchestrate'])
+        self.assertEqual(rows, ['plan-review', 'code-review', 'implement', 'implement-hard', 'edit', 'orchestrate'])
         self.assertIn('claude-fable-5-2', out)
+
+    def test_gemini_session_model_uses_agy_gemini_for_orchestrate(self):
+        current = pools(claude=(95, 95))
+        code, out, _ = self.run_models(current, '--role', 'orchestrate', '--session-model', 'gemini-4-neon-xhigh')
+        self.assertEqual(code, 0)
+        self.assertIn('gemini-4-neon-xhigh', out)
+        code, out, _ = self.run_models(pools(agy_gemini=(95, 10)), '--role', 'orchestrate', '--session-model', 'gemini-4-neon-xhigh')
+        self.assertEqual(code, 3)
+        self.assertIn('ASK USER', out)
 
     def test_a_suffixed_session_model_goes_through_the_parser_and_the_fable_window_decides(self):
         argv = ('--role', 'orchestrate', '--session-model', 'claude-fable-5-2[1m]')
@@ -400,7 +441,7 @@ class ModelsCommandTests(unittest.TestCase):
     def test_a_short_session_model_is_a_usage_error(self):
         code, _, err = self.run_models(pools(), '--role', 'orchestrate', '--session-model', 'fable')
         self.assertEqual(code, 2)
-        self.assertIn('full Claude model ID', err)
+        self.assertIn('full Claude or Gemini model ID', err)
 
     def test_allow_unknown_flag_reaches_the_selection(self):
         current = {**pools(), 'agy-gemini': team._pool(error='agy failed')}
@@ -589,20 +630,26 @@ class InitTests(RunTestCase):
         self.assertEqual(team.init_run(self.run_dir, 'claude-sonnet-5-5', 'run_trial', current)[0], 3)
         self.assertEqual(team.init_run(self.run_dir, 'claude-sonnet-5-5', 'run_trial', current, True)[0], 0)
 
+    def test_gemini_session_starts_even_when_claude_is_unavailable(self):
+        current = {**pools(), 'claude': team._pool(error='signed out')}
+        self.assertEqual(team.init_run(self.run_dir, 'gemini-4-neon-xhigh', 'run_trial', current)[0], 0)
+        self.assertEqual(team.init_run(self.root / 'agent-team' / 'run-2', 'gemini-4-neon-xhigh', 'run_trial',
+                                       pools(agy_gemini=(95, 10)))[0], 3)
+
 
 class StartTests(RunTestCase):
     def test_adds_numbered_workers_with_the_selection_and_the_usage_before(self):
         self.init()
-        code, text = self.start('implement', pools(claude=(11, 22)), round_number=1)
+        code, text = self.start('implement', pools(agy_gemini=(11, 22)), round_number=1)
         self.start('edit')
         first, second = self.state()['workers']
         self.assertEqual(code, 0)
         self.assertEqual((first['worker'], first['role'], first['round'], first['agent'], first['model'], first['effort'], first['pool']),
-                         (1, 'implement', 1, 'claude', 'claude-sonnet-5-5', 'high', 'claude'))
+                         (1, 'implement', 1, 'antigravity', 'gemini-helium-high', None, 'agy-gemini'))
         self.assertEqual((second['worker'], second['round'], second['pool']), (2, 0, 'agy-gemini'))
         self.assertEqual(first['session_model'], 'claude-sonnet-5-5')
         self.assertEqual(sorted(first['before']), ['agy-claude', 'agy-gemini', 'claude', 'codex'])
-        self.assertEqual(first['before']['claude']['session'], 11)
+        self.assertEqual(first['before']['agy-gemini']['session'], 11)
         self.assertEqual(sorted(first['before']['claude']), sorted(team.SNAPSHOT_FIELDS))
         self.assertEqual((first['outcome'], first['finished_at'], first['after']), (None, None, None))
         self.assertIn('Worker 1: implement', text)
@@ -618,12 +665,19 @@ class StartTests(RunTestCase):
         _, text = self.start('implement', task=self.task)
         spec = self.run_dir / 'worker-1.spec.md'
         self.assertEqual(spec.read_text(encoding='utf-8'), team.build_spec('implementer', TASK))
-        self.assertIn(f'--spec-file {spec} --task-title "worker-1 implement" --worktree current --agent claude '
-                      '--model claude-sonnet-5-5 --effort high', text)
+        self.assertIn(f'--spec-file {spec} --task-title "worker-1 implement" --worktree current --agent antigravity '
+                      '--model gemini-helium-high', text)
+        self.assertNotIn('--effort', text)
+        _, text = self.start('implement-hard', task=self.task)
+        spec2 = self.run_dir / 'worker-2.spec.md'
+        self.assertEqual(spec2.read_text(encoding='utf-8'), team.build_spec('implementer', TASK))
+        self.assertIn(f'--spec-file {spec2} --task-title "worker-2 implement-hard" --worktree current --agent antigravity '
+                      '--model gemini-4-neon-high', text)
+        self.assertNotIn('--effort', text)
         _, text = self.start('edit', task=self.task)
         self.assertTrue(text.rstrip().endswith('--agent antigravity --model gemini-4-neon-medium'))
         self.assertNotIn('--effort', text)
-        self.assertIn('worker-2.spec.md', text)
+        self.assertIn('worker-3.spec.md', text)
 
     def test_reviewer_roles_use_the_reviewer_rules(self):
         self.init()
@@ -727,7 +781,7 @@ class StartChoiceTests(RunTestCase):
         self.init()
         current = pools(agy_gemini=(95, 10))
         code, text = self.start('edit', current)
-        self.assertEqual((code, 'edit         ASK USER' in text), (3, True))
+        self.assertEqual((code, 'edit            ASK USER' in text), (3, True))
         code, text = self.choose('edit', 'codex', 'gpt-6.2-sol', 'high', current)
         self.assertEqual(code, 0, text)
         notes = [line for line in text.splitlines() if line.startswith('- edit:')]
@@ -792,7 +846,7 @@ class StartChoiceTests(RunTestCase):
         self.init()
         code, text = self.choose('edit', 'codex', 'gpt-6.2-sol', current=pools(claude=(95, 10)))
         self.assertEqual(code, 3)
-        self.assertIn('orchestrate  ASK USER', text)
+        self.assertIn('orchestrate     ASK USER', text)
         self.assertEqual(self.state()['workers'], [])
 
     def test_a_missing_cli_of_the_chosen_agent_records_nothing(self):
