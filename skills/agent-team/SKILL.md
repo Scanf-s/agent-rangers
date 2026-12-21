@@ -1,6 +1,6 @@
 ---
 name: agent-team
-description: Run a coding task with an Orca agent team on personal plans. The main session orchestrates (Antigravity Gemini or Claude Code). Codex reviews the plan and the code, Antigravity Gemini implements by difficulty (with Claude as fallback), and Antigravity edits comments and documents. A script picks each model from the current quota. Use when the user types /agent-team or asks to run a task with "the team", "this orchestration", or these named agents.
+description: Run a coding task with an Orca agent team on personal plans. The main session orchestrates, chosen by the user (recommended: Claude Opus 5.5 at xhigh effort or Antigravity gemini-4-neon-xhigh). Codex reviews the plan and the code, Antigravity Gemini implements by difficulty (with Claude as fallback), and Antigravity edits comments and documents. A script picks each model from the current quota. Use when the user types /agent-team or asks to run a task with "the team", "this orchestration", or these named agents.
 ---
 
 # Agent team
@@ -71,7 +71,7 @@ Use this only when the user names a model for one worker. Add `--agent <agent> -
 
 ## The orchestrator's own quota
 
-Pass your full session model ID (`gemini-...` or `claude-...`) to `init`, `start`, and `models`. A Gemini session checks the `agy-gemini` pool, which is shared with Gemini workers (`implement`, `implement-hard`, and `edit`). A Claude session checks the `claude` pool, and Fable models have a separate weekly window as well.
+The user chooses the orchestrator session model (recommended: Claude `claude-opus-5-5` at `xhigh` effort, or Antigravity `gemini-4-neon-xhigh`). Pass your full session model ID (`gemini-...` or `claude-...`) to `init`, `start`, and `models`. A Gemini session checks the `agy-gemini` pool, which is shared with Gemini workers (`implement`, `implement-hard`, and `edit`). A Claude session checks the `claude` pool, and Fable models have a separate weekly window as well.
 
 - At the start of the run, tell the user in one line your model ID and the usage of your own pool that `init` printed. For a model ID that starts with `claude-fable-`, include the Fable weekly usage from the notes.
 - When the notes say that extra usage is on, tell the user that work past the limit is billed.
