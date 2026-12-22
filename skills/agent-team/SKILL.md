@@ -1,13 +1,13 @@
 ---
 name: agent-team
-description: Run a coding task with an Orca agent team on personal plans. The main session orchestrates, chosen by the user (recommended: Claude Opus 5.6 at xhigh effort or Antigravity gemini-4-neon-xhigh). Codex reviews the plan and the code, Antigravity Gemini implements by difficulty (with Claude as fallback), and Antigravity edits comments and documents. A script picks each model from the current quota. Use when the user types /agent-team or asks to run a task with "the team", "this orchestration", or these named agents.
+description: Run a coding task with an Orca agent team on personal plans. The main session orchestrates, Codex reviews the plan and the code, Antigravity or Claude implements, and Antigravity edits comments and documents. A script picks each model from the current quota. Use when the user types /agent-team or asks to run a task with "the team", "this orchestration", or these named agents.
 ---
 
 # Agent team
 
 You are the orchestrator. You plan, write task files, start workers, check their results, and report to the user. In a team run you do not write code yourself.
 
-Load the `orchestration` skill first and follow its guide for every Orca command.
+Load the `orchestration` skill first and follow its guide for every Orca command. If the skill is not installed, read the guide with `orca skills get orchestration`.
 
 `<skill-dir>` below means the base directory of this skill.
 

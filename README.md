@@ -2,7 +2,7 @@
 
 ![Agent Rangers workflow diagram showing the 5 steps from Orchestrate through Plan Review, Implement with Claude fallback, Code Review with up to 2 fix rounds, and Edit and Verify](assets/agent-rangers-banner.jpg)
 
-An agent team for one developer on personal plans. You choose the main session that orchestrates (recommended: Claude `claude-opus-5-6` with `xhigh` effort or Antigravity `gemini-4-neon-xhigh`). It plans the work and starts workers through [Orca](https://orca.dev). Codex reviews the plan and the code, Antigravity Gemini implements by task difficulty (with Claude kept as fallback candidates), and Antigravity edits comments and documents. Every worker receives written rules for its role, so you do not need to repeat your preferences.
+An agent team for one developer on personal plans. You choose the main session that orchestrates. It plans the work and starts workers through [Orca](https://orca.dev). Codex reviews the plan and the code, Antigravity Gemini implements by task difficulty (with Claude kept as fallback candidates), and Antigravity edits comments and documents. Every worker receives written rules for its role, so you do not need to repeat your preferences.
 
 ## Roles
 
@@ -26,14 +26,12 @@ python3 install.py --dry-run
 python3 install.py
 ```
 
-The installer creates two links:
+The installer makes the skill available in the two agents that can orchestrate:
 
-- `~/.claude/skills/agent-team` points to `skills/agent-team`, so Claude Code loads the skill.
-- `~/.gemini/config/plugins/agent-rangers` points to `agy-plugin`, so Antigravity loads `common.md` in every project, also outside a team run.
+- Claude Code: it links `~/.claude/skills/agent-team` to `skills/agent-team`. It moves an existing entry at that path to `~/.local/state/agent-rangers/backups/`.
+- Antigravity: it adds the `skills` folder of this repository to `~/.gemini/config/skills.json`. It keeps the other entries.
 
-It moves an existing entry at either path to `~/.local/state/agent-rangers/backups/`. Claude Code and Codex already load the same language and comment rules from `~/.claude/CLAUDE.md` and `~/.codex/AGENTS.md`, so the installer does not change those files.
-
-To remove the links, run `python3 install.py --uninstall`.
+To undo both, run `python3 install.py --uninstall`.
 
 ## Use
 
@@ -47,7 +45,7 @@ Personal plans have 5-hour and weekly limits. `scripts/team.py init` runs once a
 - At 90% usage in either window, a pool is not used. If a role has no usable choice, the orchestrator stops and asks you.
 - If the usage of a pool cannot be read, or a value is not a valid number, the script skips that pool and uses a later candidate with known usage. The role shows `ASK USER` only when it has no such candidate, and then the orchestrator asks you. A known value at or above its limit still blocks the pool, even when the other window is unknown. If you allow unknown usage, the orchestrator adds `--allow-unknown`, and the script chooses the first candidate with unknown usage when no known candidate fits.
 
-The orchestrator is the main session that you choose (recommended: Claude `claude-opus-5-6` at `xhigh` effort, or Antigravity `gemini-4-neon-xhigh`), so it uses the pool that matches its model. The `orchestrate` row of `models` checks the `agy-gemini` pool for a `gemini-` session model, or the `claude` pool for a `claude-` session model (or when `--session-model` is omitted), each with the 90% limit. When the session is a Fable model (an ID that starts with `claude-fable-`), it also checks the separate Fable weekly window. If the row says `ASK USER`, the run stops until you decide. When the Claude account has extra usage turned on, the notes say that work past the limit is billed.
+The orchestrator is the main session that you choose, so it uses the pool that matches its model. The `orchestrate` row of `models` checks the `agy-gemini` pool for a `gemini-` session model, or the `claude` pool for a `claude-` session model (or when `--session-model` is omitted), each with the 90% limit. When the session is a Fable model (an ID that starts with `claude-fable-`), it also checks the separate Fable weekly window. If the row says `ASK USER`, the run stops until you decide. When the Claude account has extra usage turned on, the notes say that work past the limit is billed.
 
 ```sh
 python3 -I skills/agent-team/scripts/team.py models --session-model <your full model ID>

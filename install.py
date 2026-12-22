@@ -1,8 +1,10 @@
-"""Link the agent-team skill into Claude Code and the shared rules into Antigravity."""
+"""Link the agent-team skill into Claude Code and register it in Antigravity."""
 
 from __future__ import annotations
 
 import argparse
+import json
+import os
 import shutil
 import sys
 import tempfile
@@ -16,13 +18,17 @@ def links(home: Path) -> list[tuple[Path, Path]]:
     """Return (link path, repository source) pairs."""
     return [
         (home / '.claude' / 'skills' / 'agent-team', REPO / 'skills' / 'agent-team'),
-        (home / '.gemini' / 'config' / 'plugins' / 'agent-rangers', REPO / 'agy-plugin'),
     ]
 
 
+def agy_skills_file(home: Path) -> Path:
+    # Antigravity skips a linked skill folder inside plugins/, but it reads each folder that this file lists.
+    return home / '.gemini' / 'config' / 'skills.json'
+
+
 def backup_root(home: Path) -> Path:
-    # Backups stay outside the skills and plugins folders, because a copy left there
-    # would still load as a second skill or plugin with the same name.
+    # Backups stay outside the skills folder, because a copy left there
+    # would still load as a second skill with the same name.
     return home / '.local' / 'state' / 'agent-rangers' / 'backups'
 
 
@@ -32,10 +38,49 @@ def _points_to(link: Path, source: Path) -> bool:
 
 def _check_parents(home: Path) -> None:
     """Fail before any change when a link's parent path cannot be a directory."""
-    for link, _ in links(home):
-        for parent in [link.parent, *link.parent.parents]:
+    for path in [link for link, _ in links(home)] + [agy_skills_file(home)]:
+        for parent in [path.parent, *path.parent.parents]:
             if parent.exists() and not parent.is_dir():
-                raise ValueError(f'Cannot create {link}: {parent} exists and is not a directory')
+                raise ValueError(f'Cannot create {path}: {parent} exists and is not a directory')
+
+
+def _read_agy_skills(path: Path) -> dict:
+    if not path.exists():
+        return {}
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except ValueError as error:
+        raise ValueError(f'Cannot read {path}: {error}') from error
+    if not isinstance(data, dict) or not isinstance(data.get('entries', []), list):
+        raise ValueError(f'Cannot read {path}: expected an object with an "entries" list')
+    return data
+
+
+def _write_agy_skills(path: Path, data: dict) -> None:
+    path = path.resolve()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    handle, temporary = tempfile.mkstemp(dir=path.parent, prefix='.skills.')
+    try:
+        with os.fdopen(handle, 'w', encoding='utf-8') as file:
+            file.write(json.dumps(data, indent=2, ensure_ascii=False) + '\n')
+        os.replace(temporary, path)
+    except OSError:
+        os.unlink(temporary)
+        raise
+
+
+def _set_agy_entry(home: Path, *, present: bool, dry_run: bool) -> list[str]:
+    """Add or remove this repository's skills folder, and keep every other entry."""
+    path = agy_skills_file(home)
+    data = _read_agy_skills(path)
+    entries = data.get('entries', [])
+    entry = {'path': str(REPO / 'skills')}
+    if (entry in entries) == present:
+        return [f'unchanged  {path}'] if present else []
+    data['entries'] = entries + [entry] if present else [item for item in entries if item != entry]
+    if not dry_run:
+        _write_agy_skills(path, data)
+    return [f'{"register  " if present else "unregister"} {entry["path"]} in {path}']
 
 
 def _rollback(created: list[tuple[Path, Path]], moved: list[tuple[Path, Path]]) -> None:
@@ -52,6 +97,7 @@ def _rollback(created: list[tuple[Path, Path]], moved: list[tuple[Path, Path]]) 
 
 def install(home: Path, *, dry_run: bool = False) -> list[str]:
     _check_parents(home)
+    _read_agy_skills(agy_skills_file(home))
     backup_dir = None
     actions = []
     created: list[tuple[Path, Path]] = []
@@ -79,6 +125,7 @@ def install(home: Path, *, dry_run: bool = False) -> list[str]:
                 link.parent.mkdir(parents=True, exist_ok=True)
                 link.symlink_to(source, target_is_directory=True)
                 created.append((link, source))
+        actions += _set_agy_entry(home, present=True, dry_run=dry_run)
     except OSError:
         _rollback(created, moved)
         raise
@@ -94,12 +141,12 @@ def uninstall(home: Path, *, dry_run: bool = False) -> list[str]:
                 link.unlink()
         elif link.exists() or link.is_symlink():
             actions.append(f'keep       {link} (not a link to this repository)')
-    return actions
+    return actions + _set_agy_entry(home, present=False, dry_run=dry_run)
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--uninstall', action='store_true', help='Remove the links that point to this repository')
+    parser.add_argument('--uninstall', action='store_true', help='Remove the link and the Antigravity entry of this repository')
     parser.add_argument('--dry-run', action='store_true', help='Print the actions without changing files')
     parser.add_argument('--home', type=Path, default=Path.home(), help=argparse.SUPPRESS)
     args = parser.parse_args(argv)

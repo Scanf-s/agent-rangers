@@ -1,1 +1,0 @@
-../../skills/agent-team/roles/common.md

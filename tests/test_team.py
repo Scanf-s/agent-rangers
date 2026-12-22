@@ -1375,10 +1375,6 @@ class RepositoryTests(unittest.TestCase):
                 with self.subTest(model=model):
                     self.assertIn(f'`{model}`', readme)
 
-    def test_agy_rules_are_the_common_rules(self):
-        rules = REPO / 'agy-plugin' / 'rules' / 'AGENTS.md'
-        self.assertEqual(rules.resolve(), (REPO / 'skills' / 'agent-team' / 'roles' / 'common.md').resolve())
-
 
 if __name__ == '__main__':
     unittest.main()
