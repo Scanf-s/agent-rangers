@@ -203,7 +203,7 @@ class ChooseTests(unittest.TestCase):
         selected, notes = team.choose(pools(codex=(10, 75), agy_gemini=(10, 80)))
         self.assertEqual(models(selected)['plan-review'], 'gpt-6.2-sol')
         self.assertEqual(models(selected)['implement'], 'claude-sonnet-5-5-high')
-        self.assertEqual(models(selected)['implement-hard'], 'claude-opus-5-5')
+        self.assertEqual(models(selected)['implement-hard'], 'claude-opus-5-6')
         self.assertEqual(models(selected)['edit'], 'gemini-4-carbon-medium')
         self.assertTrue(any('gpt-6.3-astra skipped' in note for note in notes))
 
@@ -217,7 +217,7 @@ class ChooseTests(unittest.TestCase):
 
         hard_low = team.choose(pools(agy_gemini=(10, 75)))[0]['implement-hard']
         self.assertEqual((hard_low['agent'], hard_low['model'], hard_low['effort'], hard_low['pool']),
-                         ('claude', 'claude-opus-5-5', 'high', 'claude'))
+                         ('claude', 'claude-opus-5-6', 'high', 'claude'))
         hard_stay = team.choose(pools(agy_gemini=(10, 75), claude=(10, 95)))[0]['implement-hard']
         self.assertEqual((hard_stay['agent'], hard_stay['model'], hard_stay['pool']),
                          ('antigravity', 'gemini-4-neon-high', 'agy-gemini'))
@@ -764,7 +764,7 @@ class StartChoiceTests(RunTestCase):
         self.assertTrue(text.rstrip().endswith('--agent antigravity --model claude-sonnet-5-5-high'))
 
     def test_the_pool_comes_from_the_agent_and_the_model_prefix(self):
-        for agent, model, pool in (('claude', 'claude-opus-5-5', 'claude'), ('codex', 'gpt-6.2-sol', 'codex'),
+        for agent, model, pool in (('claude', 'claude-opus-5-6', 'claude'), ('codex', 'gpt-6.2-sol', 'codex'),
                                    ('antigravity', 'gemini-4-neon-medium', 'agy-gemini'),
                                    ('antigravity', 'claude-sonnet-5-5-high', 'agy-claude'),
                                    ('antigravity', 'gpt-6.2-sol-high', 'agy-claude')):
@@ -845,7 +845,7 @@ class StartChoiceTests(RunTestCase):
         self.init()
         current = {**with_claude(fable_weekly=95), 'agy-claude': team._pool(10, 10, fable_window=True, fable_weekly=95)}
         self.assertEqual(self.choose('implement', 'antigravity', 'claude-fable-5-2-high', current=current)[0], 0)
-        self.assertEqual(self.choose('implement', 'claude', 'claude-opus-5-5', current=current)[0], 0)
+        self.assertEqual(self.choose('implement', 'claude', 'claude-opus-5-6', current=current)[0], 0)
 
     def test_a_blocked_orchestrator_stops_start_also_with_a_user_choice(self):
         self.init()
