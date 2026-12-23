@@ -102,3 +102,7 @@ In a new session, `/agent-team` finds an unfinished run and asks you whether to 
 ```sh
 python3 -m unittest discover -s tests
 ```
+
+## License
+
+This project is licensed under the [MIT License](LICENSE).
