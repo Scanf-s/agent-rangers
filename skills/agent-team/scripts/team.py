@@ -56,7 +56,7 @@ ROLES = {
 
 # The orchestrator is the main session. It is not a worker role, so it is not in ROLES.
 ORCHESTRATE = 'orchestrate'
-ORCHESTRATOR_DEFAULT = ('antigravity', 'gemini-helium-high', None, 'agy-gemini')
+ORCHESTRATOR_DEFAULT = ('claude', 'claude-opus-5-6', 'high', 'claude')
 FABLE_PREFIX = 'claude-fable-'
 SESSION_MODEL = re.compile(r'claude-\S+')
 GEMINI_SESSION_MODEL = re.compile(r'gemini-\S+')

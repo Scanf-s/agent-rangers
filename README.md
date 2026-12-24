@@ -8,7 +8,7 @@ An agent team for one developer on personal plans. You can run it as Orca bots (
 
 | Role | Rule file | Agent and model |
 |---|---|---|
-| Orchestrator | [`SKILL.md`](skills/agent-team/SKILL.md) | Chosen by you (recommended: Antigravity `gemini-helium-high`, or Claude `claude-opus-5-6` at `xhigh` effort) |
+| Orchestrator | [`SKILL.md`](skills/agent-team/SKILL.md) | Chosen by you (recommended: Claude `claude-opus-5-6` at `high` effort, or Antigravity `gemini-helium-high`) |
 | Plan reviewer | [`reviewer.md`](skills/agent-team/roles/reviewer.md) | Codex `gpt-6.3-astra` (high), or `gpt-6.2-sol` (high) when Codex quota is low |
 | Implementer (`implement`) | [`implementer.md`](skills/agent-team/roles/implementer.md) | Antigravity `gemini-helium-high`, then Antigravity `claude-sonnet-5-5-high`, then Claude `claude-sonnet-5-5` (high), then Antigravity `gemini-helium-high` up to 90% |
 | Hard implementer (`implement-hard`) | [`implementer.md`](skills/agent-team/roles/implementer.md) | Antigravity `gemini-4-neon-high`, then Claude `claude-opus-5-6` (high), then Antigravity `gemini-4-neon-high` up to 90% |

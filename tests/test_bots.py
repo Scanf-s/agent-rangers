@@ -33,7 +33,7 @@ class BotsTests(unittest.TestCase):
 
     def test_models_come_from_team_py_and_split_antigravity_effort(self):
         by_slug = {spec.slug: bots.bot_model(spec) for spec in bots.BOTS}
-        self.assertEqual(by_slug['orchestrator'], ('antigravity', 'gemini-helium', 'high'))
+        self.assertEqual(by_slug['orchestrator'], ('claude', 'claude-opus-5-6', 'high'))
         self.assertEqual(by_slug['plan-reviewer'], ('codex', 'gpt-6.3-astra', 'high'))
         self.assertEqual(by_slug['implementer'], ('antigravity', 'gemini-helium', 'high'))
         self.assertEqual(by_slug['hard-implementer'], ('antigravity', 'gemini-4-neon', 'high'))

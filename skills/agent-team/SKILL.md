@@ -71,7 +71,7 @@ Use this only when the user names a model for one worker. Add `--agent <agent> -
 
 ## The orchestrator's own quota
 
-The user chooses the orchestrator session model (recommended: Antigravity `gemini-helium-high`, or Claude `claude-opus-5-6` at `xhigh` effort). Pass your full session model ID (`gemini-...` or `claude-...`) to `init`, `start`, and `models`. A Gemini session checks the `agy-gemini` pool, which is shared with Gemini workers (`implement`, `implement-hard`, and `edit`). A Claude session checks the `claude` pool, and Fable models have a separate weekly window as well.
+The user chooses the orchestrator session model (recommended: Claude `claude-opus-5-6` at `high` effort, or Antigravity `gemini-helium-high`). Pass your full session model ID (`gemini-...` or `claude-...`) to `init`, `start`, and `models`. A Gemini session checks the `agy-gemini` pool, which is shared with Gemini workers (`implement`, `implement-hard`, and `edit`). A Claude session checks the `claude` pool, and Fable models have a separate weekly window as well.
 
 - At the start of the run, tell the user in one line your model ID and the usage of your own pool that `init` printed. For a model ID that starts with `claude-fable-`, include the Fable weekly usage from the notes.
 - When the notes say that extra usage is on, tell the user that work past the limit is billed.
