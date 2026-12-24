@@ -188,15 +188,16 @@ class ChooseTests(unittest.TestCase):
         selected, notes = team.choose(pools())
         self.assertEqual(models(selected), {
             'plan-review': 'gpt-6.3-astra', 'code-review': 'gpt-6.2-sol',
+            'detailed-code-review': 'claude-opus-5-6',
             'implement': 'gemini-helium-high', 'implement-hard': 'gemini-4-neon-high',
-            'edit': 'gemini-4-neon-medium'})
+            'edit': 'gemini-helium-high'})
         self.assertEqual(notes, [])
 
     def test_limits_compare_exact_usage_before_rounding(self):
         current = team.parse_agy({'command': {'data': {'groups': [{'name': 'Gemini Models', 'buckets': [
             {'window': '5h', 'remaining_fraction': 0.104}, {'window': 'weekly', 'remaining_fraction': 0.304}]}]}}})
         selected, notes = team.choose({**pools(), 'agy-gemini': current['agy-gemini']})
-        self.assertEqual(selected['edit']['model'], 'gemini-4-neon-medium')
+        self.assertEqual(selected['implement']['model'], 'gemini-helium-high')
         self.assertIn('69.6%', team.format_models(current, selected, notes))
 
     def test_weekly_economy_limit_moves_to_the_cheaper_model(self):
@@ -204,8 +205,16 @@ class ChooseTests(unittest.TestCase):
         self.assertEqual(models(selected)['plan-review'], 'gpt-6.2-sol')
         self.assertEqual(models(selected)['implement'], 'claude-sonnet-5-5-high')
         self.assertEqual(models(selected)['implement-hard'], 'claude-opus-5-6')
-        self.assertEqual(models(selected)['edit'], 'gemini-4-carbon-medium')
+        self.assertEqual(models(selected)['edit'], 'gemini-helium-high')
         self.assertTrue(any('gpt-6.3-astra skipped' in note for note in notes))
+
+    def test_exhausted_codex_does_not_affect_detailed_code_review(self):
+        selected, notes = team.choose(pools(codex=(10, 95)))
+        self.assertIsNone(selected['plan-review'])
+        self.assertIsNone(selected['code-review'])
+        self.assertEqual(selected['detailed-code-review']['model'], 'claude-opus-5-6')
+        self.assertEqual(selected['detailed-code-review']['effort'], 'xhigh')
+        self.assertTrue(any('code-review:' in note and 'ask the user' in note for note in notes))
 
     def test_implementers_fall_back_from_gemini_to_claude_and_stay_on_gemini_if_claude_is_full(self):
         low = team.choose(pools(agy_gemini=(10, 75)))[0]['implement']
@@ -417,7 +426,8 @@ class ModelsCommandTests(unittest.TestCase):
         code, out, _ = self.run_models(pools(), '--session-model', 'claude-fable-5-2')
         self.assertEqual(code, 0)
         rows = [line.split()[0] for line in out.split('\nRole')[1].splitlines()[1:] if line.strip()]
-        self.assertEqual(rows, ['plan-review', 'code-review', 'implement', 'implement-hard', 'edit', 'orchestrate'])
+        self.assertEqual(rows, ['plan-review', 'code-review', 'detailed-code-review',
+                                'implement', 'implement-hard', 'edit', 'orchestrate'])
         self.assertIn('claude-fable-5-2', out)
 
     def test_gemini_session_model_uses_agy_gemini_for_orchestrate(self):
@@ -680,7 +690,7 @@ class StartTests(RunTestCase):
                       '--model gemini-4-neon-high', text)
         self.assertNotIn('--effort', text)
         _, text = self.start('edit', task=self.task)
-        self.assertTrue(text.rstrip().endswith('--agent antigravity --model gemini-4-neon-medium'))
+        self.assertTrue(text.rstrip().endswith('--agent antigravity --model gemini-helium-high'))
         self.assertNotIn('--effort', text)
         self.assertIn('worker-3.spec.md', text)
 
@@ -688,6 +698,8 @@ class StartTests(RunTestCase):
         self.init()
         self.start('plan-review', task=self.task)
         self.assertIn('# Role: reviewer', (self.run_dir / 'worker-1.spec.md').read_text(encoding='utf-8'))
+        self.start('detailed-code-review', task=self.task)
+        self.assertIn('# Role: reviewer', (self.run_dir / 'worker-2.spec.md').read_text(encoding='utf-8'))
 
     def test_without_a_task_it_prints_no_command(self):
         self.init()
@@ -758,7 +770,7 @@ class StartChoiceTests(RunTestCase):
         self.assertEqual(code, 0)
         self.assertEqual((chosen['source'], chosen['agent'], chosen['model'], chosen['effort'], chosen['pool'], chosen['plan']),
                          ('user', 'antigravity', 'claude-sonnet-5-5-high', None, 'agy-claude', None))
-        self.assertEqual((table['source'], table['model']), ('table', 'gemini-4-neon-medium'))
+        self.assertEqual((table['source'], table['model']), ('table', 'gemini-helium-high'))
         self.assertIn('Source: user', text)
         self.assertIn('implement: the user chose antigravity claude-sonnet-5-5-high, so the role table was not used.', text)
         self.assertTrue(text.rstrip().endswith('--agent antigravity --model claude-sonnet-5-5-high'))

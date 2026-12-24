@@ -2,18 +2,19 @@
 
 ![Agent Rangers workflow diagram showing the 5 steps from Orchestrate through Plan Review, Implement with Claude fallback, Code Review with up to 2 fix rounds, and Edit and Verify](assets/agent-rangers-banner.jpg)
 
-An agent team for one developer on personal plans. You choose the main session that orchestrates. It plans the work and starts workers through [Orca](https://orca.dev). Codex reviews the plan and the code, Antigravity Gemini implements by task difficulty (with Claude kept as fallback candidates), and Antigravity edits comments and documents. Every worker receives written rules for its role, so you do not need to repeat your preferences.
+An agent team for one developer on personal plans. You can run it as Orca bots (with [`bots.py`](bots.py)) or as the `/agent-team` skill when Orca bots are not available. Codex reviews the plan and routine code, Claude handles deep code review when needed, Antigravity Gemini orchestrates, implements by task difficulty (with Claude kept as fallback candidates), and edits comments and documents. Every worker receives written rules for its role, so you do not need to repeat your preferences.
 
 ## Roles
 
 | Role | Rule file | Agent and model |
 |---|---|---|
-| Orchestrator | [`SKILL.md`](skills/agent-team/SKILL.md) | Chosen by you (recommended: Claude `claude-opus-5-6` at `xhigh` effort, or Antigravity `gemini-4-neon-xhigh`) |
+| Orchestrator | [`SKILL.md`](skills/agent-team/SKILL.md) | Chosen by you (recommended: Antigravity `gemini-helium-high`, or Claude `claude-opus-5-6` at `xhigh` effort) |
 | Plan reviewer | [`reviewer.md`](skills/agent-team/roles/reviewer.md) | Codex `gpt-6.3-astra` (high), or `gpt-6.2-sol` (high) when Codex quota is low |
 | Implementer (`implement`) | [`implementer.md`](skills/agent-team/roles/implementer.md) | Antigravity `gemini-helium-high`, then Antigravity `claude-sonnet-5-5-high`, then Claude `claude-sonnet-5-5` (high), then Antigravity `gemini-helium-high` up to 90% |
 | Hard implementer (`implement-hard`) | [`implementer.md`](skills/agent-team/roles/implementer.md) | Antigravity `gemini-4-neon-high`, then Claude `claude-opus-5-6` (high), then Antigravity `gemini-4-neon-high` up to 90% |
 | Code reviewer | [`reviewer.md`](skills/agent-team/roles/reviewer.md) | Codex `gpt-6.2-sol` (high) |
-| Editor | [`editor.md`](skills/agent-team/roles/editor.md) | Antigravity `gemini-4-neon-medium`, or `gemini-4-carbon-medium` when Gemini quota is low |
+| Detailed code reviewer | [`reviewer.md`](skills/agent-team/roles/reviewer.md) | Claude `claude-opus-5-6` (xhigh) |
+| Editor | [`editor.md`](skills/agent-team/roles/editor.md) | Antigravity `gemini-helium-high` up to 90% |
 
 Every worker also receives [`common.md`](skills/agent-team/roles/common.md): language, comments, evidence, safety, Git, and scope rules.
 
@@ -37,6 +38,21 @@ To undo both, run `python3 install.py --uninstall`.
 
 In any AI agent that has the `agent-team` skill installed, type `/agent-team` and describe the task, or ask to run a task with the team.
 
+## Orca bots
+
+If you created the seven Orca bots (`orchestrator`, `plan-reviewer`, `implementer`, `hard-implementer`, `code-reviewer`, `detailed-code-reviewer`, and `document-editor`) in `~/.orca/bots/`, run `bots.py` to generate each bot's `SOUL.md` from the shared role files and print the matching `orca bot set` commands.
+
+```sh
+python3 bots.py --dry-run
+python3 bots.py --apply
+```
+
+By default, `bots.py` only previews changes and writes nothing. `--apply` backs up each existing `SOUL.md` to `~/.local/state/agent-rangers/backups/` before replacing it, and leaves `bot.json`, `AGENTS.md`, and `CLAUDE.md` untouched because Orca manages those files.
+
+The bot team runs sequentially to conserve quota. Routine work goes through agent review (`Plan Reviewer`, `Code reviewer`, `Detailed Code Reviewer`, and `Document Editor`) without stopping for human input. The `Orchestrator` bot asks you only for truly important decisions, open design choices, blocked quota, or unresolved high or medium findings after two fix rounds, and it stops at local commits and a verification report (no automatic push or pull request).
+
+When Orca bots are not available, keep using the `/agent-team` skill described above.
+
 ## Quota
 
 Personal plans have 5-hour and weekly limits. `scripts/team.py init` runs once at the start of a run, `scripts/team.py start` runs before each worker, and `scripts/team.py models` shows the table without changing anything. Each command reads the current usage from `orca account list --json` and `agy usage --json` and applies these rules:
@@ -51,7 +67,7 @@ The orchestrator is the main session that you choose, so it uses the pool that m
 python3 -I skills/agent-team/scripts/team.py models --session-model <your full model ID>
 ```
 
-`--session-model` takes a full Claude or Gemini model ID, such as `claude-opus-5-6` or `gemini-4-neon-xhigh`. A short alias is refused.
+`--session-model` takes a full Claude or Gemini model ID, such as `gemini-helium-high` or `claude-opus-5-6`. A short alias is refused.
 
 You can choose the model for one worker. Tell the orchestrator the agent and the model, and it passes `--agent` and `--model` to `start`. You can also name an effort, and the orchestrator passes `--effort`, except for Antigravity, whose model ID carries the level. The model's pool must still be below 90% in both windows (and the Fable weekly window for `claude-fable-` models on Claude). The choice applies to that worker only.
 

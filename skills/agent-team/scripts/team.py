@@ -32,6 +32,10 @@ ROLES = {
     'code-review': [
         ('codex', 'gpt-6.2-sol', 'high', 'codex', STOP_AT),
     ],
+    # Deep Claude review stays separate from code-review so a blocked Codex pool never bills Claude automatically.
+    'detailed-code-review': [
+        ('claude', 'claude-opus-5-6', 'xhigh', 'claude', STOP_AT),
+    ],
     # Gemini runs first so coding works without Claude, and Claude stays as a fallback
     # when Gemini usage is high or unavailable.
     'implement': [
@@ -46,13 +50,13 @@ ROLES = {
         ('antigravity', 'gemini-4-neon-high', None, 'agy-gemini', STOP_AT),
     ],
     'edit': [
-        ('antigravity', 'gemini-4-neon-medium', None, 'agy-gemini', ECONOMY_AT),
-        ('antigravity', 'gemini-4-carbon-medium', None, 'agy-gemini', STOP_AT),
+        ('antigravity', 'gemini-helium-high', None, 'agy-gemini', STOP_AT),
     ],
 }
 
 # The orchestrator is the main session. It is not a worker role, so it is not in ROLES.
 ORCHESTRATE = 'orchestrate'
+ORCHESTRATOR_DEFAULT = ('antigravity', 'gemini-helium-high', None, 'agy-gemini')
 FABLE_PREFIX = 'claude-fable-'
 SESSION_MODEL = re.compile(r'claude-\S+')
 GEMINI_SESSION_MODEL = re.compile(r'gemini-\S+')
@@ -66,7 +70,7 @@ ROLE_FILES = ('common', 'implementer', 'reviewer', 'editor')
 
 SPEC_ROLES = ('implementer', 'reviewer', 'editor')
 WORKER_SPEC_ROLE = {
-    'plan-review': 'reviewer', 'code-review': 'reviewer',
+    'plan-review': 'reviewer', 'code-review': 'reviewer', 'detailed-code-review': 'reviewer',
     'implement': 'implementer', 'implement-hard': 'implementer', 'edit': 'editor',
 }
 AGENT_CLIS = {'codex': 'codex', 'claude': 'claude', 'antigravity': 'agy'}
