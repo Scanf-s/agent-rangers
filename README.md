@@ -2,7 +2,7 @@
 
 ![Agent Rangers workflow diagram showing the 5 steps from Orchestrate through Plan Review, Implement with Claude fallback, Code Review with up to 2 fix rounds, and Edit and Verify](assets/agent-rangers-banner.jpg)
 
-An agent team for one developer on personal plans. You can run it as Orca bots (with [`bots.py`](bots.py)) or as the `/agent-team` skill when Orca bots are not available. Codex reviews the plan and routine code, Claude handles deep code review when needed, Antigravity Gemini orchestrates, implements by task difficulty (with Claude kept as fallback candidates), and edits comments and documents. Every worker receives written rules for its role, so you do not need to repeat your preferences.
+An agent team for one developer on personal plans. It runs as the `/agent-team` skill in an orchestrator session that you start in your project folder. Codex reviews the plan and routine code, Claude handles deep code review when needed, Antigravity Gemini implements by task difficulty (with Claude kept as fallback candidates), and edits comments and documents. Every worker receives written rules for its role, so you do not need to repeat your preferences.
 
 ## Roles
 
@@ -36,22 +36,9 @@ To undo both, run `python3 install.py --uninstall`.
 
 ## Use
 
-In any AI agent that has the `agent-team` skill installed, type `/agent-team` and describe the task, or ask to run a task with the team.
-
-## Orca bots
-
-If you created the seven Orca bots (`orchestrator`, `plan-reviewer`, `implementer`, `hard-implementer`, `code-reviewer`, `detailed-code-reviewer`, and `document-editor`) in `~/.orca/bots/`, run `bots.py` to generate each bot's `SOUL.md` from the shared role files and print the matching `orca bot set` commands.
-
-```sh
-python3 bots.py --dry-run
-python3 bots.py --apply
-```
-
-By default, `bots.py` only previews changes and writes nothing. `--apply` backs up each existing `SOUL.md` to `~/.local/state/agent-rangers/backups/` before replacing it, and leaves `bot.json`, `AGENTS.md`, and `CLAUDE.md` untouched because Orca manages those files.
-
-The bot team runs sequentially to conserve quota. Routine work goes through agent review (`Plan Reviewer`, `Code reviewer`, `Detailed Code Reviewer`, and `Document Editor`) without stopping for human input. The `Orchestrator` bot asks you only for truly important decisions, open design choices, blocked quota, or unresolved high or medium findings after two fix rounds, and it stops at local commits and a verification report (no automatic push or pull request).
-
-When Orca bots are not available, keep using the `/agent-team` skill described above.
+1. Open your project folder in Orca.
+2. Start the agent that you want as the orchestrator, for example Claude Code or Antigravity.
+3. Type `/agent-team` and describe the task, or ask the agent to run the task with the team.
 
 ## Quota
 
