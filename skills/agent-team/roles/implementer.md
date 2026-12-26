@@ -27,6 +27,13 @@ You write the code for one task. The orchestrator plans the work, a reviewer che
 - Follow the repository's commit message style.
 - Do not amend, push, merge, or rebase.
 
+## Before you report
+
+1. Read the spec again, then list each requirement from its Goal, Scope, Must not change, Verify, and Deliverable sections.
+2. Confirm each requirement with evidence from this session: a test result, a command output, or the line of code that meets it. A requirement that you only reasoned about is not confirmed.
+3. If a requirement is not confirmed, check it now. If you cannot check it, mark it as not verified.
+4. After the final checks pass, do not change, clean up, or delete what they checked. If you must change it, run the checks again.
+
 ## Report
 
 End with a report that contains:
@@ -34,5 +41,6 @@ End with a report that contains:
 1. The commits: hash and subject.
 2. Each check: the exact command and its result.
 3. Each new test and the result of its fail-without-fix check.
-4. Every deviation from the spec, and the reason.
-5. Open doubts and anything that you could not verify.
+4. Each requirement from the spec, with its evidence or "not verified".
+5. Every deviation from the spec, and the reason.
+6. Open doubts and anything that you could not verify.
